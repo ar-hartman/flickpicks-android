@@ -1,6 +1,7 @@
 package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.endpoints.BarcodeSubmission
 import com.flykpicks.android.model.enums.MembershipTier
 import com.flykpicks.android.model.profile.MFAError
 import com.flykpicks.android.model.profile.MFAMethod
@@ -9,6 +10,8 @@ import com.flykpicks.android.model.profile.OrderCreationType
 import com.flykpicks.android.model.profile.OrderError
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.json
+import com.flykpicks.android.testing.mfaRejection
+import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockWebServer
@@ -18,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 /** Per-endpoint status → typed error mapping, mirroring the iOS services. */
@@ -39,26 +43,75 @@ class ServiceErrorMappingTest {
 
     private fun failure(block: suspend () -> Unit): Throwable? = runBlocking { runCatching { block() }.exceptionOrNull() }
 
-    @Test
-    fun mfaDisable_distinguishesLastMethodByMessage() {
-        val security = SecurityService(net.api())
-        server.enqueue(json("""{"code":"bad_request","message":"Cannot disable the last method"}""", 400))
-        assertEquals(MFAError.DisableLastMethod, failure { security.disable(MFAMethod.TOTP, "pw") })
-        assertEquals("/base/v1/users/me/mfa/totp/disable", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+    private val deadline = Instant.parse("2026-10-07T21:05:00Z")
 
-        server.enqueue(json("""{"code":"bad_request","message":"Password incorrect"}""", 400))
-        assertEquals(MFAError.DisableWrongPassword, failure { security.disable(MFAMethod.SMS, "pw") })
-        server.enqueue(status(404))
+    @Test
+    fun mfaDisable_mapsTheServersCodes() {
+        val security = SecurityService(net.api())
+        server.enqueue(mfaRejection(401, "invalid_password"))
+        assertEquals(MFAError.DisableWrongPassword, failure { security.disable(MFAMethod.TOTP, "pw") })
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/base/v1/users/me/mfa/totp/disable", request.url.encodedPath)
+        assertEquals("""{"password":"pw"}""", request.body!!.utf8())
+
+        server.enqueue(mfaRejection(409, "last_method_cannot_disable"))
+        assertEquals(MFAError.DisableLastMethod, failure { security.disable(MFAMethod.SMS, "pw") })
+        server.enqueue(mfaRejection(409, "method_not_enabled"))
         assertEquals(MFAError.DisableNotEnrolled, failure { security.disable(MFAMethod.EMAIL, "pw") })
+        server.enqueue(mfaRejection(409, "stronger_factor_required"))
+        assertEquals(MFAError.StrongerFactorRequired, failure { security.disable(MFAMethod.TOTP, "pw") })
     }
 
     @Test
-    fun smsResend_mapsNotFoundAndRateLimit() {
+    fun smsEnrollment_mapsEachRejection_andRateLimitsKeepTheirDeadline() {
         val security = SecurityService(net.api())
-        server.enqueue(status(404))
-        assertEquals(MFAError.SmsVerificationNotFound, failure { security.resendSMS("v1") })
-        server.enqueue(status(429))
-        assertEquals(MFAError.SmsResendRateLimited, failure { security.resendSMS("v1") })
+        server.enqueue(mfaRejection(400, "invalid_phone_number"))
+        assertEquals(MFAError.InvalidPhoneNumber, failure { security.enrollSMS("555") })
+        server.enqueue(mfaRejection(400, "unsupported_phone_number"))
+        assertEquals(MFAError.UnsupportedPhoneNumber, failure { security.enrollSMS("+1 800 555 0100") })
+        server.enqueue(mfaRejection(503, "sms_unavailable"))
+        assertEquals(MFAError.SmsUnavailable, failure { security.enrollSMS("+1 555 123 4567") })
+        server.enqueue(rateLimitedJson("rate_limited"))
+        assertEquals(MFAError.SmsSendLimited(deadline), failure { security.enrollSMS("+1 555 123 4567") })
+
+        server.enqueue(mfaRejection(401, "invalid_code"))
+        assertEquals(MFAError.InvalidCode, failure { security.verifySMS("v1", "000000") })
+        server.enqueue(mfaRejection(410, "verification_expired"))
+        assertEquals(MFAError.SetupExpired, failure { security.verifySMS("v1", "123456") })
+        server.enqueue(mfaRejection(400, "invalid_verification"))
+        assertEquals(MFAError.SetupExpired, failure { security.verifySMS("v1", "123456") })
+        server.enqueue(mfaRejection(403, "verification_locked"))
+        assertEquals(MFAError.SetupLocked, failure { security.verifySMS("v1", "123456") })
+
+        server.enqueue(rateLimitedJson("rate_limited"))
+        assertEquals(MFAError.SmsResendRateLimited(deadline), failure { security.resendSMS("v1") })
+        server.enqueue(mfaRejection(410, "verification_expired"))
+        assertEquals(MFAError.SetupExpired, failure { security.resendSMS("v1") })
+    }
+
+    @Test
+    fun authenticatorEnrollment_mapsEachRejection() {
+        val security = SecurityService(net.api())
+        server.enqueue(mfaRejection(409, "totp_already_enabled"))
+        assertEquals(MFAError.TOTPAlreadyEnabled, failure { security.enrollTOTP() })
+        server.enqueue(mfaRejection(400, "no_pending_enrollment"))
+        assertEquals(MFAError.SetupExpired, failure { security.verifyTOTP("123456") })
+        server.enqueue(mfaRejection(410, "enrollment_expired"))
+        assertEquals(MFAError.SetupExpired, failure { security.verifyTOTP("123456") })
+        server.enqueue(rateLimitedJson("rate_limited"))
+        assertEquals(MFAError.TOTPRegenerateRateLimited(deadline), failure { security.regenerateTOTP() })
+    }
+
+    @Test
+    fun mfaCodesNotMeantForUsers_readAsAGenericFailure_whileOtherErrorsPassThrough() {
+        val security = SecurityService(net.api())
+        server.enqueue(json("""{"code":"invalid_request","message":"code is required"}""", 400))
+        val generic = failure { security.verifyTOTP("") }
+        assertEquals(MFAError.Unexpected, generic)
+        assertEquals("Something went wrong. Please try again.", (generic as MFAError).userMessage)
+
+        server.enqueue(json("""{"code":"internal_error","message":"Something went wrong on our end."}""", 500))
+        assertEquals(ApiError.Http(500, "Something went wrong on our end.", "internal_error"), failure { security.regenerateBackupCodes() })
     }
 
     @Test
@@ -101,10 +154,15 @@ class ServiceErrorMappingTest {
     @Test
     fun payments_mapRemovalErrors() {
         val payments = PaymentService(net.api())
-        server.enqueue(status(400))
-        assertEquals(PaymentError.LastPaymentMethod, failure { payments.removePaymentMethod("p1") })
-        server.enqueue(status(502))
+        server.enqueue(status(404))
+        assertEquals(PaymentError.PaymentMethodNotFound, failure { payments.removePaymentMethod("p1") })
+        server.enqueue(json("""{"code":"stripe_error","message":"stripe_error: No such customer"}""", 502))
         assertEquals(PaymentError.ProcessorUnavailable, failure { payments.removePaymentMethod("p1") })
+        // Stripe's own message never reaches the user, from any call.
+        server.enqueue(json("""{"code":"stripe_error","message":"stripe_error: Invalid API key"}""", 502))
+        assertEquals(PaymentError.ProcessorUnavailable, failure { payments.createSetupIntent() })
+        server.enqueue(json("""{"code":"stripe_error","message":"stripe_error: Invalid API key"}""", 502))
+        assertEquals(PaymentError.ProcessorUnavailable, failure { payments.fetchPaymentMethods() })
     }
 
     @Test
@@ -112,6 +170,19 @@ class ServiceErrorMappingTest {
         server.enqueue(status(404))
         assertNull(runBlocking { BarcodeService(net.api(), net.genres).lookupBarcode("0123") })
         assertEquals("search.barcode", server.takeRequest(5, TimeUnit.SECONDS)!!.headers["X-Flyk-Source"])
+    }
+
+    @Test
+    fun barcodeSubmission_mapsNoMatchAndProviderOutages() {
+        val barcode = BarcodeService(net.api(), net.genres)
+        val submission = BarcodeSubmission(upc = "0123", title = "Heat", mediaType = "movie")
+        server.enqueue(json("""{"code":"no_match","message":"No match"}""", 422))
+        assertEquals(BarcodeServiceError.NoTMDBMatch, failure { barcode.submitUnknownTitle(submission) })
+        server.enqueue(json("""{"code":"upstream_error","message":"Down"}""", 502))
+        assertEquals(BarcodeServiceError.UpstreamUnavailable, failure { barcode.submitUnknownTitle(submission) })
+        // A bad payload is the app's fault, not the user's details: not "no match".
+        server.enqueue(json("""{"code":"invalid_request","message":"title is required"}""", 400))
+        assertTrue(failure { barcode.submitUnknownTitle(submission) } is ApiError.Http)
     }
 
     @Test

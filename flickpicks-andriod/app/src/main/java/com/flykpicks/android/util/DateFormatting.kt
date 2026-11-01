@@ -1,6 +1,7 @@
 package com.flykpicks.android.util
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,12 +21,26 @@ object DateFormatting {
             null
         }
 
-    /** e.g. "Oct 7, 2026"; "—" when missing or unparseable. */
+    /**
+     * e.g. "Oct 7, 2026"; "—" when missing or unparseable. Takes a timestamp, shown in [zone], or
+     * a bare date such as membership's `2026-11-15`, shown as is.
+     */
     fun displayDate(
         iso: String?,
         zone: ZoneId = ZoneId.systemDefault(),
         locale: Locale = Locale.getDefault(),
-    ): String = format(iso, DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM), zone, locale)
+    ): String {
+        val formatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
+        val date = iso?.let(::parseDate) ?: return format(iso, formatter, zone, locale)
+        return formatter.format(date)
+    }
+
+    private fun parseDate(value: String): LocalDate? =
+        try {
+            LocalDate.parse(value)
+        } catch (_: DateTimeParseException) {
+            null
+        }
 
     /** e.g. "Oct 7, 2026, 9:12 PM"; "—" when missing or unparseable. */
     fun displayDateTime(

@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flykpicks.android.model.MediaItemImpl
+import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.store.RecommendationSection
 import com.flykpicks.android.store.RecommendationsState
 import com.flykpicks.android.store.RecommendationsStore
@@ -17,6 +18,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.time.Clock
 import javax.inject.Inject
 
 /** One row of search results: the titles whose first genre is [GenreSection.genre]. */
@@ -29,10 +31,11 @@ fun searchSections(items: List<MediaItemImpl>): List<SearchSection> =
 /**
  * The Discover tab's first screen (blueprint §9.3, iOS `SearchScreenState`): the query and
  * whether to show results or the recommendation rows. The results live in [SearchStore] and the
- * rows in [RecommendationsStore].
+ * rows in [RecommendationsStore]. Which rows the user sees becomes impressions ([onRowsInView]).
  *
  * iOS resets Discover whenever the user leaves the tab. Here leaving the tab pops this screen,
- * so the reset is this ViewModel ending ([onCleared]); the detail stack goes with it.
+ * so the reset is this ViewModel ending ([onCleared]); the detail stack goes with it. Leaving
+ * also sends the impressions waiting, as iOS's `onDisappear` does.
  *
  * Actions return their [Job] so tests can wait for them; the UI ignores it.
  */
@@ -40,6 +43,8 @@ fun searchSections(items: List<MediaItemImpl>): List<SearchSection> =
 class SearchViewModel @Inject constructor(
     private val searchStore: SearchStore,
     private val recommendationsStore: RecommendationsStore,
+    private val impressionBatcher: ImpressionBatcher,
+    clock: Clock,
 ) : ViewModel() {
 
     val results: StateFlow<SearchResults> = searchStore.state
@@ -58,6 +63,8 @@ class SearchViewModel @Inject constructor(
         private set
 
     private var searchJob: Job? = null
+
+    private val impressions = RowImpressionTracker(clock, impressionBatcher::record)
 
     /** Emptying the field goes back to the recommendation rows (iOS `updateQuery`). */
     fun updateQuery(text: String) {
@@ -91,7 +98,12 @@ class SearchViewModel @Inject constructor(
 
     fun retrySection(section: RecommendationSection): Job = recommendationsStore.refreshSection(section)
 
+    /** The rows now on screen, by source; empty when the rows aren't showing. Ends and starts row-views. */
+    fun onRowsInView(rows: Map<String, RowSighting>) = impressions.observe(rows)
+
     override fun onCleared() {
+        impressions.endAll()
+        impressionBatcher.flush()
         searchStore.clear()
     }
 

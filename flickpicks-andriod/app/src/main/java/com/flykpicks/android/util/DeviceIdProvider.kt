@@ -38,16 +38,7 @@ class AndroidDeviceIdProvider @Inject constructor(
             ?: fallbackId()
     }
 
-    /** e.g. "Google Pixel 9 (Android 17)"; mirrors iOS "iPhone (iOS 18.1)". */
-    override val deviceName: String by lazy {
-        val manufacturer = Build.MANUFACTURER.replaceFirstChar { it.titlecase(Locale.ROOT) }
-        val model = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) {
-            Build.MODEL
-        } else {
-            "$manufacturer ${Build.MODEL}"
-        }
-        "$model (Android ${Build.VERSION.RELEASE})"
-    }
+    override val deviceName: String by lazy { deviceDescription() }
 
     private fun fallbackId(): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -59,4 +50,15 @@ class AndroidDeviceIdProvider @Inject constructor(
         const val PREFS_NAME = "flykpicks_device"
         const val KEY_DEVICE_ID = "device_id"
     }
+}
+
+/** e.g. "Google Pixel 9 (Android 17)"; mirrors iOS "iPhone (iOS 18.1)". */
+fun deviceDescription(): String {
+    val manufacturer = Build.MANUFACTURER.replaceFirstChar { it.titlecase(Locale.ROOT) }
+    val model = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) {
+        Build.MODEL
+    } else {
+        "$manufacturer ${Build.MODEL}"
+    }
+    return "$model (Android ${Build.VERSION.RELEASE})"
 }

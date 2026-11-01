@@ -1,5 +1,6 @@
 package com.flykpicks.android.api
 
+import com.flykpicks.android.BuildConfig
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
@@ -16,13 +17,17 @@ class TelemetrySession @Inject constructor(private val clock: Clock) {
     // Uppercase to match the iOS `UUID().uuidString` format.
     val sessionId: String = UUID.randomUUID().toString().uppercase(Locale.ROOT)
 
+    /** `X-Flyk-App-Version`: lets the server split its numbers by release. */
+    val appVersion: String get() = BuildConfig.VERSION_NAME
+
     /** ISO-8601 instant with second precision, e.g. `2026-10-07T21:12:43Z`. */
     fun clientTs(): String = clock.instant().truncatedTo(ChronoUnit.SECONDS).toString()
 }
 
 /**
- * Adds `X-Flyk-Session` / `X-Flyk-Client-Ts` to every request except poster images (blueprint §7.2).
- * With [onlyOrigin] set, other origins (e.g. a CDN poster URL) never get them.
+ * Adds `X-Flyk-Session` / `X-Flyk-Client-Ts` to every request except poster images (blueprint §7.2),
+ * with `X-Flyk-Platform` / `X-Flyk-App-Version`, which iOS doesn't send (ios-gaps.md G51). With
+ * [onlyOrigin] set, other origins (e.g. a CDN poster URL) never get them.
  */
 class TelemetryInterceptor(
     private val session: TelemetrySession,
@@ -36,6 +41,8 @@ class TelemetryInterceptor(
             request.newBuilder()
                 .header(SESSION_HEADER, session.sessionId)
                 .header(CLIENT_TS_HEADER, session.clientTs())
+                .header(PLATFORM_HEADER, PLATFORM)
+                .header(APP_VERSION_HEADER, session.appVersion)
                 .build(),
         )
     }
@@ -43,5 +50,10 @@ class TelemetryInterceptor(
     companion object {
         const val SESSION_HEADER = "X-Flyk-Session"
         const val CLIENT_TS_HEADER = "X-Flyk-Client-Ts"
+        const val PLATFORM_HEADER = "X-Flyk-Platform"
+        const val APP_VERSION_HEADER = "X-Flyk-App-Version"
+
+        /** The backend's value for this app (its `RegistrationContext`: "ios" | "web" | "android"). */
+        const val PLATFORM = "android"
     }
 }

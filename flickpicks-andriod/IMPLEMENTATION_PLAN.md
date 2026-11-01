@@ -9,6 +9,7 @@ Tracks the port of FlykPicks iOS to native Android, phase by phase.
 | Android spec | `../../iOS/FlykPicks-iOS/ANDROID_BLUEPRINT.md` (cited below as §n) |
 | iOS source (wins when the blueprint is silent or ambiguous) | `../../iOS/FlykPicks-iOS/FlykPicks-iOS/` (`Models/`, `API/`, `Service/`, `Stores/`, `Views/`, `Components/`, `Styles/`) |
 | Supporting docs | `../../iOS/FlykPicks-iOS/` — `FEATURE-INVENTORY-FlykPicks.md`, `ARCHITECTURE-FlykPicks.md`, `PRD-FlykPicks.md`, `GAP-ANALYSIS-FlykPicks.md`, `docs/OPEN_QUESTIONS.md`, `docs/IOS-FEATURE-018-api-spec.md` |
+| Backend source (wins on wire contracts) and its gaps | `../../java/FlickPicks/` (read-only); what's missing or broken there, and what Android owes in return, is in `backend-gaps.md`, written for the backend owner |
 
 **How to use this file**
 
@@ -23,23 +24,24 @@ Status legend: ✅ done · 🟡 in progress · ⬜ not started · ⛔ blocked
 
 ## Status
 
-| # | Phase | Status | Depends on |
-|---|---|---|---|
-| 0 | [Project foundation](#phase-0--project-foundation) | ✅ | — |
-| 1 | [Core data & networking](#phase-1--core-data--networking) | ✅ | 0 |
-| 2 | [Design system components](#phase-2--design-system-components) | ✅ | 0 |
-| 3 | [App shell & navigation](#phase-3--app-shell--navigation) | ✅ | 1, 2 |
-| 4 | [Authentication flows](#phase-4--authentication-flows) | 🟡 | 3 |
-| 5 | [Library](#phase-5--library) | 🟡 | 4 |
-| 6 | [Search & discovery](#phase-6--search--discovery) | 🟡 | 5 |
-| 7 | [Profile root & feature flags](#phase-7--profile-root--feature-flags) | ⬜ | 4 |
-| 8 | [Security settings](#phase-8--security-settings) | ⬜ | 7 |
-| 9 | [Payments, addresses & membership](#phase-9--payments-addresses--membership) | ⬜ | 7 |
-| 10 | [Orders & disputes](#phase-10--orders--disputes) | ⬜ | 9 |
-| 11 | [Seller, insights, referral & notifications](#phase-11--seller-insights-referral--notifications) | ⬜ | 7 |
-| 12 | [Barcode scanning](#phase-12--barcode-scanning) | ⬜ | 6 |
-| 13 | [Telemetry & impressions](#phase-13--telemetry--impressions) | ⬜ | 6 |
-| 14 | [Hardening & release readiness](#phase-14--hardening--release-readiness) | ⬜ | all |
+| #   | Phase                                                                                            | Status | Depends on |
+| --- | ------------------------------------------------------------------------------------------------ | ------ | ---------- |
+| 0   | [Project foundation](#phase-0--project-foundation)                                               | ✅      | —          |
+| 1   | [Core data & networking](#phase-1--core-data--networking)                                        | ✅      | 0          |
+| 2   | [Design system components](#phase-2--design-system-components)                                   | ✅      | 0          |
+| 3   | [App shell & navigation](#phase-3--app-shell--navigation)                                        | ✅      | 1, 2       |
+| 4   | [Authentication flows](#phase-4--authentication-flows)                                           | 🟡     | 3          |
+| 5   | [Library](#phase-5--library)                                                                     | 🟡     | 4          |
+| 6   | [Search & discovery](#phase-6--search--discovery)                                                | 🟡     | 5          |
+| 7   | [Profile root & feature flags](#phase-7--profile-root--feature-flags)                            | 🟡     | 4          |
+| 8   | [Security settings](#phase-8--security-settings)                                                 | 🟡     | 7          |
+| 9   | [Payments, addresses & membership](#phase-9--payments-addresses--membership)                     | 🟡     | 7          |
+| 10  | [Orders & disputes](#phase-10--orders--disputes)                                                 | 🟡     | 9          |
+| 11  | [Seller, insights, referral & notifications](#phase-11--seller-insights-referral--notifications) | 🟡     | 7          |
+| 12  | [Barcode scanning](#phase-12--barcode-scanning)                                                  | 🟡     | 6          |
+| 13  | [Telemetry & impressions](#phase-13--telemetry--impressions)                                     | 🟡     | 6          |
+| —   | [Backend follow-ups](#backend-follow-ups)                                                        | ⬜      | 1–13       |
+| 14  | [Hardening & release readiness](#phase-14--hardening--release-readiness)                         | ⬜      | all        |
 
 Phases 1 and 2 can run in parallel. After Phase 4, phases 5–6 (content) and 7–11 (profile) are independent tracks.
 
@@ -237,104 +239,168 @@ Blueprint §9.3–9.4, §10.5–10.6, §11.11–11.12, §11.17. **Screens and be
 
 ## Phase 7 — Profile root & feature flags
 
-Blueprint §9.5–9.6, §10.8, §12.
+Blueprint §9.5–9.6, §10.8, §12. **Screens and behavior follow the iOS views** (`ProfileView`, `ProfileHeaderView`, `EditProfileSheet`, `HelpSupportView`) and `ProfileStore`; where iOS has a bug, Android does what it intends (D35). Profile and avatar payloads and errors were checked against the backend source (`UserController`, `AvatarController`, `AvatarService`, `UserService`).
 
-- [ ] Feature flags in Profile: `FeatureFlagStore` (Phase 4) already caches, refreshes after sign-in and reads a missing key as `false`; also refresh when Profile appears, as iOS does
-- [ ] `ProfileViewModel`: profile + membership fetched in parallel, JSON cache loaded on init. The cache is per-user: add it to the `PerUserState` set and key it by user id (ios-gaps G21)
-- [ ] `ProfileScreen`: header card (flag), Account / Activity / Preferences / Support sections, each row gated by its flag; logout with confirmation
-- [ ] Edit profile (names, display name, public-name source; "display name taken" error)
-- [ ] Avatar upload (Android photo picker → multipart) and remove
-- [ ] `AppearanceScreen` placeholder, `HelpSupportScreen` (Q5)
+- [x] Feature flags in Profile: `FeatureFlagStore` (Phase 4) already caches, refreshes after sign-in and reads a missing key as `false`; Profile also refreshes them each time it comes into view, as iOS does
+- [x] `ProfileStore` (app-wide, D36) + `ProfileViewModel`: profile and membership fetched in parallel; the cached profile shows first. Per-user: in the `PerUserState` set; the cache is used only for the session's user id and is deleted when the session changes hands (ios-gaps G21); left out of backups. Like iOS, the profile is fetched only when the header is on, and membership isn't cached
+- [x] `ProfileScreen`: header card (flag) with avatar, public name, role chips and tier; Account / Activity / Preferences / Support with each row gated by its flag, in iOS order; "Appearance" listed but inert, as on iOS; Log Out asks first (blueprint; iOS doesn't). "Profile unavailable" offers Try Again
+- [x] Edit profile: first, last and display name, public-name source; only changed fields are sent, trimmed. A taken or invalid display name shows under the field and the sheet stays open (iOS closes it and shows nothing, ios-gaps G38); the sheet can't be closed mid-save
+- [x] Avatar: system photo picker (no permission) → decoded and re-encoded as a JPEG of at most 1024 px a side → multipart `avatar` part; remove. The server takes only JPEG / PNG up to 5 MB, so iOS's raw HEIC uploads fail (ios-gaps G37). Failures say why
+- [x] `HelpSupportScreen` (Q5): Contact Support and Report a Bug open an email to support (iOS's bug report goes nowhere, ios-gaps G39), and the version. No `AppearanceScreen`: iOS has none, only the inert row (D35)
+- [ ] Run the on-device tests (written; not run yet, paused at your request)
+- [ ] Click through on the emulator against a scripted mock (paused at your request; the mock is written)
+- [ ] Check against the dev API, with Phases 4–6's
 
-**Done when:** profile rows show and hide according to server flags, and profile editing and avatar changes round-trip.
+**Done when:** profile rows show and hide according to server flags, and profile editing and avatar changes round-trip. Holds in the JVM tests against MockWebServer; the on-device and emulator checks are still to run.
+
+**Tests:** 31 new JVM tests (264 total): `ProfileStoreTest` (parallel load, cache per user id, failures, edits racing a load, multipart upload, removal, reset dropping answers in flight), `ProfileViewModelTest` (menu per flag, edit sheet, avatar). Written, not yet run: 15 new on-device tests (`ProfileScreensTest`, `AvatarPhotoEncoderTest`), the per-user set in `DependencyGraphTest`, and `MainNavigationTest` over a stand-in Profile root.
 
 ---
 
 ## Phase 8 — Security settings
 
-Blueprint §8.4, §10.9–10.12, §11.21.
+Blueprint §8.4, §10.9–10.12, §11.21. **Screens and behavior follow the iOS views** (`SecurityView`, `ChangePasswordView`, `MFASetupView`, `ActiveSessionsView`, `MFAQRImage`); where iOS has a bug, Android does what it intends (D39). Every endpoint's errors were checked against the backend source: its MFA errors moved to one table of codes (MFA-10) that iOS, and Phase 1's port of it, no longer matched (D38).
 
-- [ ] `SecurityScreen` sections (§10.9)
-- [ ] Change-password sheet; delete-account dialog (password confirmation → logout)
-- [ ] MFA status card
-- [ ] `MFASetupScreen` SMS: phone → code (resend, rate limit) → backup codes
-- [ ] `MFASetupScreen` TOTP: QR (`MFAQRImage` via ZXing) + manual secret → code → backup codes; regenerate secret
-- [ ] Disable MFA with password (wrong password / last method / not enrolled errors)
-- [ ] Backup codes: regenerate, view-once display with copy; block screenshots on that screen (`FLAG_SECURE`)
-- [ ] Active sessions: list, revoke (not the current one), revoke all others
-- [ ] Trusted devices: list, remove one or all; clear local trust when it's this device
-- [ ] Biometrics, if iOS uses them (Q10)
+- [x] `SecurityScreen` (§10.9, iOS layout): Account Security (Change Password; MFA with an Enabled / Disabled badge), MFA Methods, Backup Codes, the setup prompt when nothing is on, Sessions, Danger Zone. Reloads each time it comes into view
+- [x] Change Password screen (D21) with iOS's checklist (8+ characters, upper, lower, digit, match, differs); the server's reasons (wrong current password, breached password) show as it words them. Success forgets this device's trust (the server withdraws every trust) and closes. Delete Account: password dialog, then the session and this device's trust are forgotten locally and Login says "Your account has been deleted." (no logout call; ios-gaps G43)
+- [x] MFA status: the badge on the MFA row, the enabled methods in iOS order
+- [x] `MFASetupScreen` SMS: number → code → backup codes; resend a minute after each send (iOS waits only after a resend), or at the server's deadline when it limits resends; "Change" goes back to the number; a code that expired or was guessed too often goes back to the number with the reason (ios-gaps G47)
+- [x] `MFASetupScreen` TOTP: QR (`MFAQRImage`, ZXing) + secret + "Can't scan?" URI → code → backup codes. Regenerating from Security now asks for a code from the new secret, which is what activates it, then shows the new backup codes; its cooldown follows the server's deadline (iOS never activates it, ios-gaps G44)
+- [x] Disable a method with the password; wrong password, last method, not enrolled and "needs a stronger factor" each say so. Success forgets this device's trust, as on iOS
+- [x] Backup codes: generate, or regenerate after a confirmation while some still work; shown once in a full-screen dialog with Copy (marked sensitive for the clipboard preview) and "I've saved…" before Done. That dialog, the regenerate sheet, and the setup screen while a secret shows are kept out of screenshots and recents (`FLAG_SECURE`)
+- [x] Devices (iOS "Active Sessions"): sessions and trusted devices merged per device, pull to refresh, local dates. Each row's actions are in a menu (iOS: swipe): Sign Out (not this device), Stop Trusting (this device's also clears its local trust). Revoke all others keeps this device's trust (iOS drops it, ios-gaps G42); Stop Trusting All clears it
+- [x] Biometrics (Q10): iOS uses none, so there's nothing to port; `androidx.biometric` removed
+- [x] Network fix: a 401 the endpoint answered (`invalid_code`, `invalid_password`) is no longer refreshed and resent (D38, ios-gaps G40)
+- [ ] Run the on-device tests (written; not run yet, paused at your request with Phase 7's)
+- [ ] Click through on the emulator against a scripted mock (paused at your request)
+- [ ] Check against the dev API, with Phases 4–7's
 
-**Done when:** every MFA enrollment and disable path, plus session and device management, works against the dev API.
+**Done when:** every MFA enrollment and disable path, plus session and device management, works against the dev API. Every path holds in the JVM tests against MockWebServer, with the backend source's codes; the on-device, emulator and dev-API checks are still to run.
+
+**Tests:** 43 new JVM tests (307 total): `SecurityViewModelTest`, `ChangePasswordViewModelTest`, `MFASetupViewModelTest`, `DevicesViewModelTest`, the MFA code table in `ServiceErrorMappingTest` (replacing two tests of the old statuses), and the 401 rule in `AuthNetworkTest`. Written, not yet run: 13 new on-device tests (`SecurityScreensTest`, and `MFAQRImageTest`, which decodes the QR code back to its URI), and `MainNavigationTest` with a stand-in Security screen.
 
 ---
 
 ## Phase 9 — Payments, addresses & membership
 
-Blueprint §10.13–10.16, §15.
+Blueprint §10.13–10.16, §15. **Screens and behavior follow the iOS views** (`PaymentWalletView`, `AddressListView`, `AddressFormView`, `MembershipView`); where iOS falls short, Android does what it intends (D42). Every endpoint was checked against the backend source (`PaymentWalletController` / `PaymentMethodService`, `AddressController` / `ShippingAddressService`, `MembershipController` / `MembershipService`).
 
-- [ ] Payment methods: list, set default, swipe-to-delete with confirmation
-- [ ] Add a payment method: SetupIntent → Stripe `PaymentSheet` (setup mode) → refresh; failure shows a toast
-- [ ] Payouts: status/balance; onboarding opens a Chrome Custom Tab, status refreshes on return
-- [ ] Addresses: list (default badge, edit, delete with confirmation), form (create/edit, validation, set default)
-- [ ] Membership: current plan card, tier cards (Q12), change plan, cancel, billing history
+- [x] Payment Wallet: saved cards (brand, last 4, expiry, Default badge), "Set as Default" and "Remove" in each row's menu (D39), removal after a confirmation, shown at once and put back if refused, with Retry when Stripe is down. A 502 from any card call reads "Payments temporarily unavailable" (the server passes Stripe's own message through). iOS's "keep one card" mapping isn't ported: the server has no such rule
+- [x] Add a card: setup intent → Stripe `PaymentSheet` in setup mode (`rememberPaymentSheet`) → reload, "Card saved". Failures show under "Add Card", as on iOS (not a toast). Without a publishable key in the build, "Add Card" says it isn't available rather than opening a sheet that would crash
+- [ ] ⛔ Payouts: the backend has no payout or Stripe Connect endpoints, so there's nothing to show; the section is left out (iOS's call to them breaks its whole wallet, ios-gaps G53). The service calls stay, unused
+- [x] Addresses: list with Default badge; tap to edit; "Set as Default" and "Remove" (after a confirmation) in each row's menu. The form has iOS's fields, autofill types and 15 countries (plus the address's own when it's another); every field but line 2 is required; editing keeps whether it's the default. `AddressStore` (per-user) is shared by both screens; after process death the form fetches the list
+- [x] Membership: current plan card ("Renews Nov 15, 2026", or "Canceled" and when it ends), the four tiers with "Upgrade" / "Change Plan" and a spinner on the one being changed, the inline error banner, Cancel Membership after iOS's confirmation. A cancelled plan can be resumed from its card (ios-gaps G54). Changes go through `ProfileStore`, so the Profile header follows at once; a profile load already in flight can't put the old plan back
+- [ ] ⛔ Billing history: the backend has no endpoint and takes no payment for plans; left out (iOS asks and shows "No billing history yet.")
+- [ ] Run the on-device tests (written; not run yet)
+- [ ] Click through on the emulator against a scripted mock
+- [ ] Add a card with a Stripe test card: needs a publishable key here and the matching secret key on the backend
+- [ ] Check against the dev API
 
-**Done when:** you can add a card with a Stripe test card, manage addresses end to end, and change plans.
+**Done when:** you can add a card with a Stripe test card, manage addresses end to end, and change plans. Addresses and plan changes hold in the JVM tests against MockWebServer; adding a card is untested end to end (no Stripe keys); the on-device and emulator checks are still to run.
+
+**Tests:** 37 new JVM tests (391 total): `AddressStoreTest` (load, errors, create and update payloads, removal shown at once and not undone by a load, refusal restored, default, reset), `PaymentWalletViewModelTest` (list, setup intent, Stripe failures, no key, sheet outcomes, default, removal and its retry), `AddressViewModelsTest` (confirmations, a gone address, validation, trimmed payload, edits keeping the default, process death, unlisted country), `MembershipViewModelTest` (fetch into `ProfileStore`, lowercase tier, refused change, resume, cancel and 409, a racing profile load), a bare date in `DateFormattingTest`, and the payment errors in `ServiceErrorMappingTest`. Written, not yet run: 5 on-device tests (`CommerceScreensTest`), and `AddressStore` in `DependencyGraphTest`'s per-user set.
 
 ---
 
 ## Phase 10 — Orders & disputes
 
-Blueprint §10.18–10.21, Appendix B.
+Blueprint §10.18–10.21, Appendix B. **Screens and behavior follow the iOS views** (`OrderHistoryView`, `OrderDetailView`, `DisputeListView`, `DisputeDetailView`, `FileDisputeView`); where iOS falls short, Android does what it intends (D44). Every endpoint was checked against the backend source (`OrderController` / `OrderService` / `OrderRepository`, `DisputeController` and `UserDisputesController` / `DisputeService` / `DisputeRepository`). Its order values are lowercase and its dispute values camelCase; neither iOS nor Phase 1's models used them (D43, ios-gaps G55–G56). Marketplace work is deferred on the backend, and its DEP-07 (not yet done) will answer 404 on these routes at launch; the Profile rows stay behind `profile_order_history_enabled` and `profile_disputes_enabled`, both off by default.
 
-- [ ] Shared `PaginatedListState` + load-more (Appendix B)
-- [ ] `OrderHistoryScreen`: type and status filter chips, paginated `OrderCard`s with color-coded status
-- [ ] `OrderDetailScreen`: price breakdown, tracking, rental info + extend dialog, timeline stepper
-- [ ] File a dispute from an order (rule for when it's allowed + sheet contents) (Q5)
-- [ ] `DisputeListScreen`: status filters, pagination
-- [ ] `DisputeDetailScreen`: order summary, details, photo pager, message thread + reply, accept/escalate with confirmation
+- [x] Shared paging (Appendix B): `PaginatedListState` and `PagedList`. Pages are 1-based and load one at a time; a new filter or a refresh drops whatever is in flight; items stay unique by id. The end of a list loads the next page as it comes into view, or says why it couldn't, with Try Again (D45)
+- [x] Orders & Rentals: iOS's Purchases / Rentals control. There's no "All" and no status chips: the server filters by one status at a time, so "Active" can't be asked for. Paged rows show format, color-coded status, date and price; pull to refresh; the tab survives process death. Orders the server made without a title read "Untitled item"
+- [x] Order Detail: the item with format and condition, status, price breakdown and total, seller and buyer, tracking (tap copies), timeline steps, a rental's start date, due date and late fee, and "File Dispute" on a delivered order
+- [ ] ⛔ Extend Rental: the backend has no rental routes, so it's left out (iOS's always fails, ios-gaps G58). The service call stays, unused
+- [x] File a Dispute (Q5): a screen (D21) with iOS's four steps: the order, a reason, a description of 20 or more characters (trimmed), the resolution wanted. From an order it's for that order; from Disputes, the user picks one of their delivered orders (iOS's rule; the server takes any of the buyer's orders). Refusals show above Submit; once filed, the new dispute opens in the form's place. The filing runs in the application scope, so leaving the screen can't cut it short (the server doesn't yet refuse a second dispute on an order)
+- [x] Disputes: status chips (All and iOS's five), paged cards with reason, status, order and date, "+" to file one, pull to refresh. The list refreshes when a dispute is filed while it's on the back stack, and the filter survives process death
+- [x] Dispute Detail: status and dates, the order as it was when filed, reason, description and desired resolution, and photos and messages when there are any
+- [ ] ⛔ Messaging, Accept Resolution, Escalate: the backend has none of these routes (its spec: disputes "can be filed and viewed but never acted upon"). Left out, so a dispute is read-only (ios-gaps G58). The service calls stay, unused
+- [ ] Run the on-device tests (written; not run yet)
+- [ ] Click through on the emulator against a scripted mock
+- [ ] Check against the dev API
 
-**Done when:** you can browse orders and disputes with pagination, extend rentals, and message on and resolve disputes.
+**Done when:** you can browse orders and disputes with pagination, extend rentals, and message on and resolve disputes. Browsing, paging and filing hold in the JVM tests against MockWebServer, with the backend's shapes. Extending, messaging and resolving can't be built until the backend has the routes. The on-device and emulator checks are still to run.
+
+**Tests:** 38 new JVM tests (429 total): `PagedListTest` (pages, repeats, a stale answer dropped, refresh, failures), `OrderViewModelsTest` (filter names, the server's values and missing titles, a tab switch mid-load, process death, paging, an order's shape, the dispute rule, a missing order), `DisputeViewModelsTest` (camelCase filters, process death, paging, reloading after a filing, a dispute's shape and a missing one, delivered orders only, a fixed order, the 20-character rule, the payload, a double tap, refusals, leaving mid-filing). Written, not yet run: 8 on-device tests (`OrderScreensTest`, including File a Dispute over fake endpoints), `DisputeFilings` in `DependencyGraphTest`, and `MainNavigationTest` with its own Profile stand-ins (since Phase 9 its address test reached real screens it can't build) and a check of File a Dispute's order argument.
 
 ---
 
 ## Phase 11 — Seller, insights, referral & notifications
 
-Blueprint §10.17, §10.22–10.24.
+Blueprint §10.17, §10.22–10.24. **Screens and behavior follow the iOS views** (`SellerDashboardView`, `CollectionInsightsView`, `ReferralView`, `NotificationsSettingsView`); where iOS falls short, Android does what it intends (D46). Checked against the backend source: of the four endpoints iOS calls, only the seller dashboard (`SellerDashboardService`) and notification preferences (`NotificationPreferencesService`) exist.
 
-- [ ] `SellerDashboardScreen`: stats grid, recent reviews with star rating
-- [ ] `CollectionInsightsScreen`: summary, format/genre bar charts (Compose Canvas), rarest-items row
-- [ ] `ReferralScreen`: copy code/link, Android share sheet, stats
-- [ ] `NotificationsScreen`: master push toggle + per-category push/email switches with optimistic updates
-- [ ] Push delivery decision (Q11): FCM setup + `POST_NOTIFICATIONS` runtime permission
+- [x] Seller Dashboard: Total Sales, Active Listings, Avg Rating ("—" before any rating), the last 30 days' revenue, and the recent reviews with stars and formatted dates. A review without a name, comment or date still shows (ios-gaps G65). Nothing on the backend writes reviews or completes orders yet, so it reads zero (G66)
+- [x] Collection Insights, worked out from the library because the backend has no insights endpoint, though the flag is on by default (D47, ios-gaps G63). Shows the estimated value from real appraisals only, with how many items it covers, total items, format and genre bars (by each title's first genre, top 8), and the most valuable copies in place of "rarest" (the server keeps no rarity). It follows the library, and loads it after process death
+- [ ] ⛔ Invite Friends: the backend has no referral endpoint. The row isn't offered whatever its flag says (it's off by default), and there's no screen (D47, ios-gaps G64). The service call stays, unused
+- [x] Notifications: the master switch and push and email for each category, each change shown at once and put back with iOS's message if refused. The switch is on while any category sends push, since no endpoint can change the server's `pushEnabled` (iOS's turns itself back on, G61). Changes go one at a time, in order, from the application scope; at once they can undo each other on the server (D48, G62). Per-user `NotificationPreferencesStore`
+- [x] Push delivery (Q11): none. The backend has no push service or device registration and sends no category email; iOS registers for nothing. So no FCM and no `POST_NOTIFICATIONS`; the choices are stored only (G66)
+- [ ] Run the on-device tests (written; not run yet)
+- [ ] Click through on the emulator against a scripted mock
+- [ ] Check against the dev API
 
-**Done when:** every flagged profile destination is functional.
+**Done when:** every flagged profile destination is functional. Every destination the Profile menu offers now opens a working screen: Collection Insights from the library, the rest against the backend's shapes in the JVM tests. Invite Friends isn't offered, because there's nothing for it to call. The on-device and emulator checks are still to run.
+
+**Tests:** 23 new JVM tests (452 total): `NotificationPreferencesStoreTest` (load, a change shown and sent, a refusal put back, one at a time, a later change to the same category kept, master off and on, a partly failed master change, a change of account, the screen's error), `InsightsTest` (appraisals only, no appraisals, formats, genres, most valuable, whole dollars, loading the library, the dashboard's shape, an unrated seller, a failed dashboard), and Invite Friends never offered in `ProfileViewModelTest`. Written, not yet run: 3 on-device tests (`AccountExtrasScreensTest`) and `NotificationPreferencesStore` in `DependencyGraphTest`'s per-user set.
 
 ---
 
 ## Phase 12 — Barcode scanning
 
-Blueprint §11.20, §14.
+Blueprint §11.20, §14. **Screens and behavior follow the iOS views** (`BarcodeFlowView`, `BarcodeScannerView`) and `BarcodeScanStore`; where iOS falls short, Android does what it intends (D40). The endpoints were checked against the backend source (`BarcodeController`, `BarcodeCatalogService`, `Upc`) and spec (EP-029a–d): both have shipped, and since DEP-16 (2026-10-14) the lookup answers an envelope that iOS's commented-out code doesn't expect (ios-gaps G13).
 
-- [ ] `CAMERA` permission in the manifest, requested at runtime when the barcode button is tapped, with a rationale screen and a "denied permanently" path
-- [ ] `BarcodeScannerView`: CameraX preview + ML Kit (EAN-13, UPC-A, ISBN), targeting overlay, haptic on detection, no duplicate detections
-- [ ] Barcode button beside the search field (iOS `barcode.viewfinder`, brass); Phase 6 left it out rather than show a dead button
-- [ ] `BarcodeFlowSheet` from `SearchScreen`; `BarcodeService.lookupBarcode` → detail with `source = "search.barcode"`, or the unknown-title submission form (`submitUnknownTitle`). Both endpoints are pending on the backend (iOS DEP-12)
+- [x] `CAMERA` in the manifest, with the camera features optional so devices without one still get the app (the scanner then says it isn't supported, as iOS does). Asked for when the scanner opens; if the system wants a reason first, the scanner gives iOS's ("FlykPicks uses the camera to scan barcodes on your physical media.") with "Allow Camera"; once the system stops asking, "Open Settings", re-checked on return (iOS shows a black screen, ios-gaps G48)
+- [x] `BarcodeScannerView`: CameraX `LifecycleCameraController` preview (TextureView, so the sheet can slide and clip it) + ML Kit on 1280×720 frames, reading EAN-13 (ISBNs included), UPC-A and UPC-E as iOS does. The first read is reported once; the camera unbinds when the step leaves. Haptic on the read, an aiming frame and iOS's "Point at the barcode…" hint. No icon in Material looks like iOS's `barcode.viewfinder`, so it's drawn (`BarcodeViewfinder`)
+- [x] Barcode button between the search field and the search arrow, brass, as on iOS
+- [x] `BarcodeFlowSheet` over Discover: camera → "Looking up barcode…" over the camera → "Title Found" (View Details / Scan Again), or "Tell Us About This Title" (title, type, year, season for a series, format, edition, distributor) → "Searching TMDB…" → "Is This Your Title?" (That's It / No, Try Again). A failed lookup goes to the form, as on iOS; a refused submission shows why above the form, filled in as sent. A title opens in `SearchItemDetailScreen` with `search.barcode`, found at once through `SearchStore` (D40)
+- [x] `BarcodeService`: the lookup reads the title from DEP-16's `{item, status, …}` (D40); 404 is "unknown". Submission: 422 `no_match` and 502 keep iOS's messages
+- [x] `SheetTopBar` takes a leading label ("Scan Again"), and a title too long to center between the buttons moves aside instead of under them, as iOS's navigation bar does
+- [ ] Run the on-device tests (written; not run yet)
+- [ ] Click through on the emulator against a scripted mock, with the camera fed a generated barcode (`-camera-back imagefile:`)
+- [ ] Scan a real disc on a device, against the dev API
 
-**Done when:** scanning a real disc barcode opens the matching title (once DEP-12 ships).
+**Done when:** scanning a real disc barcode opens the matching title. Every step holds in the JVM tests against MockWebServer; the on-device, emulator and real-disc checks are still to run.
+
+**Tests:** 23 new JVM tests (330 total): `BarcodeScanViewModelTest` (lookup and its envelope, the bare title of older servers read as unknown, the raw UPC and `search.barcode`, unknown and failed lookups, reads ignored while one is in flight or the sheet is closed, answers dropped after Scan Again or closing, the submission's payload for a film and a series, `no_match` / 502, the form kept for "No, Try Again", opening the title on the detail screen) and submission errors in `ServiceErrorMappingTest`. Written, not yet run: 18 on-device tests: `BarcodeFlowTest` (every step, the form's fields, the camera-access messages, the bar title at 360dp), `DiscBarcodeDecodingTest` (ML Kit reads ZXing-drawn EAN-13, UPC-A, UPC-E and ISBN barcodes as printed, and ignores QR codes), the barcode button in `SearchScreensTest`.
+
+**Not built:** voting on a barcode's title and flagging it as wrong (DEP-16, EP-029c/d), and showing a disputed barcode's alternatives. The backend spec asks clients for them; iOS has none.
 
 ---
 
 ## Phase 13 — Telemetry & impressions
 
-Blueprint §13.
+Blueprint §13. **Behavior follows iOS** (`ImpressionBatcher`, `SearchView.RecommendationRow`, `TelemetrySession`) **and the backend's client brief** (`docs/IOS_TELEMETRY_INTEGRATION.md`, with `TelemetryController`, `ImpressionIngestService` and `TelemetryHeaders`), which is the contract; where iOS falls short of it, Android follows the brief (D41).
 
-- [ ] Session UUID per app launch shared by every request (wired in Phase 1, checked here)
-- [ ] Row visibility tracking on recommendation rows (`RecommendationRow`): item IDs seen, scroll depth, dwell time
-- [ ] `ImpressionBatcher` (iOS behavior): flush at 50 events, on a 30-second timer, on leaving the Search tab and on `ON_STOP`; a 404 disables it for the session; retry a batch once with the same `eventId`s. Cap the retry queue (unlike iOS, ios-gaps G4)
-- [x] Endpoint + DTOs: `POST /v1/telemetry/impressions` (`TelemetryService`, Phase 1)
+- [x] Session id: one per app launch, on every request but posters (Phase 1; checked). iOS does the same; the brief asks for one per foreground run (Q15)
+- [x] `X-Flyk-Platform: android` and `X-Flyk-App-Version` (version name) on every request but posters. The server tags their absence; iOS sends neither (ios-gaps G51)
+- [x] Row-views on the Discover rows (`RowImpressionTracker`, `rowsInView`): a row's view starts when at least half of it is on screen with its titles, and ends when it leaves, when its titles change, or when the rows stop showing (another screen, search results, the scanner's sheet over them, the app stopped). It carries every title id in order, the furthest poster at least half shown (Q16), when it started and how long it lasted (iOS keeps a view open through the background, ios-gaps G50)
+- [x] `ImpressionBatcher` (app-wide, per-user): sends at 50 rows, 30 s after the first waits, when the Discover screen goes (leaving the tab) and when the app stops (`ProcessLifecycleOwner`, so whichever screen is up). A 404 switches it off until the next launch; any other failure sends the rows once more with the next batch, same event ids, then drops them; at most 200 wait (the server's batch limit; iOS retries forever, ios-gaps G4). Nothing is kept while signed out, and a change of session drops what's waiting
+- [x] Endpoint + DTOs: `POST /v1/telemetry/impressions` (`TelemetryService`, Phase 1). The server answers 202 with no body, which the `Unit` endpoint takes as success
+- [ ] Run the on-device tests (written; not run yet)
+- [ ] Click through on the emulator against a scripted mock: scroll the rows, open a title, background the app, and check each batch's rows and headers
+- [ ] Check against the dev API. It answers 404 until the server's impressions flag is turned on
 
-**Done when:** impressions arrive server-side in batches with correct sources.
+**Done when:** impressions arrive server-side in batches with correct sources. Holds in the JVM tests against MockWebServer (sources, timings, depth, headers and body as the server parses them); the on-device, emulator and server checks are still to run.
+
+**Tests:** 24 new JVM tests (354 total): `ImpressionBatcherTest` (timer, size and flush triggers; retry once with the same ids, then drop; the 200 cap; no burst of sends after a failure; 404 off for the launch; signed out; a change of session, including a batch failing after it; the request's headers and body), `RowImpressionsTest` (views starting, deepening and ending, refreshed titles, how much counts as shown, which rows are in view), leaving Discover in `SearchViewModelTest`, and the new headers in `AuthNetworkTest`. Written, not yet run: 2 on-device tests in `SearchScreensTest` (rows and furthest posters reported as the feed scrolls; none while covered or after a search), and the batcher in `DependencyGraphTest`'s per-user set.
+
+**Not built:** `X-Flyk-Refresh-Generation` / `refreshGen` (optional; iOS doesn't send it, and the design doc would rather the server minted it); the registration-time headers (`X-Flyk-Locale`, `-Timezone`, `-Install-Source`, `-Referral-Code`), which iOS doesn't send either; impressions for search results, which the brief doesn't ask for.
+
+---
+
+## Backend follow-ups
+
+From `backend-gaps.md` (2026-10-18), which goes to the backend owner: its section H lists these as H1–H5, and each task cites the item (Bn) that explains it. They cut across phases, so they're tracked here rather than reopening Phases 1–13. Nothing here needs the backend to change first, except H5.
+
+- [ ] **H1 (B1): posters load only from `posterUrl`.** The backend removed `/v1/media/poster` (DEP-24); `posterUrl` is an absolute CDN URL or null, and the old route now answers 404. `posterRequestUrl` returns null for a null or empty `posterUrl` (no fallback), drop 404 from `POSTER_PENDING_CODES` (a CDN 403 for a poster not copied yet already ends on the placeholder), remove the `/media/poster` skip in `TelemetryInterceptor`, and update `PosterLoadingTest` and the image-client tests. Rewrite ios-gaps G25: the fallback's parameter no longer matters, since the route is gone; iOS should drop its fallback too
+- [ ] **H2 (B2): never show a body that isn't the error envelope.** `ApiErrorMapper.httpError` passes a body without a `code` through as `serverMessage`, so the Devices screen can show `{"error":"…"}`. Pass null instead (log the body in debug builds if useful); every `serverMessage ?: …` caller (`AuthError`, `ProfileError`, the auth screens) then falls back to its own wording, and `Http.userMessage` to a status-based one. `map409`'s substring matching gets the message only from envelopes, which is where order 409s come from
+- [ ] **H3 (B4): password rules on lost-password reset.** `AuthService.changeLostPassword` maps every 400 to `RecoveryTokenMissing` ("Missing recovery token — please restart"), but the backend checks the new password (8–128 characters, then a breach list, `400 password_breached`) before it spends the token. A 400 with a `serverCode` becomes an error carrying the server's message, shown on the password step so the user can pick another; a 400 without one stays `RecoveryTokenMissing`. `ForgotPasswordFlow` also checks the 128-character maximum (`canReset`)
+- [ ] **H4 (B4): app wording for 429s outside sign-in.** The backend's 429 message is written for developers ("Too many requests. search allows 60 a minute; retry after the time in Retry-After."), and `ApiError.RateLimited.userMessage` prefers it, so search and every failed Discover row show it. `userMessage` uses the app's wording only; the sign-in screens, which already read `serverMessage` for their lockout messages, keep doing so
+- [ ] **H5 (B5, B16): the scanned UPC on add. Waits on backend-gaps decision 12.** Carry the barcode from `BarcodeScanViewModel` through the title screen to the add sheet, and send it as `upc` on `AddMediaItemToLibraryPayload` for that title only. The backend then ties the copy to its release, counts the add as a vote for the barcode's title, and replaces the user's format (and a series' seasons) with the release's recorded ones. If built, decide how the add sheet handles a format the backend will override (the add's response shows the format that was kept)
+- [ ] **Devices: label admin-portal sessions.** Read `SessionDTO.surface` (`CONSUMER` / `ADMIN`); an `ADMIN` session says it's the admin portal. Only admin accounts have them
+- [ ] Update `backend-gaps.md` section H as these land
+
+**Not changing:** the marketplace screens (B3) stay as built: their profile flags default off on the backend, and Android reads a missing flag as off, so they're hidden until the backend turns them on. The delivered-only dispute rule (B19) follows iOS unless backend-gaps decision 10 says otherwise.
+
+**Done when:** H1–H4 and the Devices label hold in JVM tests against MockWebServer with the backend's real bodies (the bare `{"error": …}` maps from sessions, trusted devices and lost-password; the DEP-19 400 envelopes; the 429 envelope), and H5 is built or declined.
 
 ---
 
@@ -396,6 +462,20 @@ Changes from the blueprint, and choices it leaves open.
 | D32 | Discover's state is split three ways: the rows in a `@Singleton RecommendationsStore` (§9.4's `RecommendationsViewModel`), the last search's results in a `@Singleton SearchStore`, and the query and has-searched flag in `SearchViewModel`, scoped to the Discover screen. The detail route carries the title id and its row's `X-Flyk-Source`; the detail screen finds the title in the two stores, or, after process death, uses the attribution call's answer | The Library tab starts the rows loading and library changes mark them stale while Discover isn't showing. Leaving the tab pops the Discover screen, so iOS's reset-on-leave is simply the ViewModel ending (it clears the results). Passing ids, not the title, keeps routes short and survives process death | Done |
 | D33 | Discover follows iOS where the blueprint differs: all eight rows always shown, with iOS's titles and order; stale rows reload at once; the detail screen as iOS draws it (no season list, poster header or rating chips); the add sheet's menus, season picking and one copy per format and condition. Android adds: an "In Your Library" chip on the detail screen (iOS gives no sign); a failed search shows its error (G5); a change during the first load re-asks the affected rows (G35); a partly failed add doesn't add the saved seasons twice (G34); the format menu shows display names (G33). Not ported: the barcode button until Phase 12, and the "Based on what's trending" caption, which iOS never shows | Same rule as D15 / D30; the chip is the plan's "already in library" state, kept small because owning a second copy is normal | Done |
 | D34 | The detail screen's attribution call (`GET /v1/media/{id}`) runs in the application scope, not the screen's | iOS fires it as an unstructured task, so backing out at once still lets the backend count the view | Done |
+| D35 | Profile follows iOS where the blueprint differs: the header shows the public name, role chips and tier (not display name, email, member since); "Appearance" is an inert row, with no screen; the profile is fetched only while the header flag is on; membership isn't cached. Help & Support sits on the canvas with Deco cards, which iOS's `.background(DecoTheme.canvas)` intends (its List hides it). Android adds: Log Out asks first (blueprint); the last name can be edited; a refused edit keeps the sheet open and says why (G38); photos are re-encoded as JPEG before upload (G37); "Report a Bug" opens an email to support (G39); "Profile unavailable" has Try Again | Same rule as D15 / D30; the backend has no bug-report endpoint, and an email is the honest version of a form that sends nothing | Done |
+| D36 | The profile lives in a `@Singleton ProfileStore` (in the per-user set), not only §9.5's `ProfileViewModel`, which holds the menu, the edit sheet and the avatar change. Its cache is shown only for the session's user id, deleted on a change of session, and left out of backups. Edits run in the application scope; a load that started before an edit can't put the old profile back | iOS `ProfileStore` is app-wide too, and Phase 9's Membership screen reads the same membership. A per-user reset needs a singleton (D28, D32) | Done |
+| D37 | Security, Change Password and Devices are white grouped cards on the canvas under the inline bar; Two-Factor setup keeps iOS's textile, band and Deco cards, with a Back on the band | What iOS shows: inset grouped lists over `DecoTheme.canvas`, and a setup screen that hides its navigation bar (so has no visible back) | Done |
+| D38 | MFA errors are mapped by the backend's codes (its MFA-10 table), with wording for each; codes not meant for users read as a generic failure. A 401 refreshes the token only for the auth filter's codes or none; one the endpoint answered is returned as is | The backend's codes and statuses changed under iOS and Phase 1 (ios-gaps G41), and its MFA messages are the bare codes. Resending a wrong code counts twice towards the lockout (G40) | Done |
+| D39 | Security follows iOS's screens, doing what it intends: regenerating the authenticator asks for a code from the new secret (G44); revoke-all keeps this device's trust (G42); deletion signs out locally (G43); the setup prompt shows whenever no method is on and doesn't promise email (G45); SMS setup has "Change", waits from the first send, and setup closes after the codes (G47); Devices shows local dates (G46). Android adds: row actions in a menu instead of swipe actions; secrets kept out of screenshots; copied codes marked sensitive | Same rule as D15 / D30; swipe actions are hidden on Android | Done |
+| D40 | The barcode flow follows iOS where the blueprint differs: a sheet whose steps are iOS's (found, form, matching, confirm), not §14's toast for an unknown title; a failed lookup goes to the form, as iOS intends. It's a full-height sheet over Discover rather than a destination, because, like iOS's sheet, it covers the tab bar. The lookup reads the title from DEP-16's envelope (`item`); a server still answering the bare title reads as "unknown", and the form's submission then returns the mapped title. The scanned title is handed to the detail screen through `SearchStore`, so it shows at once (after process death it's fetched, as for any Discover title). Android adds: the camera-access messages and Settings link (G48); a haptic and an aiming frame (blueprint); digits-only year and season. Kept as on iOS: Blu-Ray is the default format and always sent (G49); no voting or flagging (G13) | Same rule as D15 / D30; the envelope is the backend's current contract (spec EP-029a, "breaking change 2026-10-14") | Done |
+| D41 | Impressions follow the backend's brief where iOS differs: a view ends when the app stops or the scanner covers the rows, and restarts on return (G50); a row counts once half of it is on screen with its titles, a poster once half of it is (iOS: when it's first drawn); every title id is sent (G52); a batch is retried once, then dropped, at most 200 waiting (G4); platform and app version headers (G51). Flushes on the app stopping and on leaving the Discover tab; not on each detail opened, where iOS's `onDisappear` flushes (the server allows 20 batches a minute per session and drops the rest unseen). Nothing is recorded while signed out, and a change of session drops what's waiting (rows belong to the account that saw them). Kept as on iOS: one session id per launch (Q15); depth is the furthest poster shown, so an unscrolled row reads 1 or 2 by screen width rather than 0 (Q16); timestamps to the second | The brief is the server's contract, and these are the cases where iOS's numbers come out wrong; the rest keeps the two platforms' numbers comparable | Done |
+| D42 | Payments, addresses and membership follow iOS where the blueprint differs: failures inline, not as toasts; no "Set as default" toggle in the address form (the list's menu does it); Membership keeps iOS's caption that billing isn't enforced. Left out because the backend has no endpoints: Payouts (G53) and billing history. Android adds: row menus instead of swipe and context menus (D39); confirmations before removing a card or address; "Card saved"; "Resume Plan" on a cancelled plan (G54); the date a cancelled plan ends (blueprint); formatted dates (iOS shows `2026-11-15`); a spinner only on the tier being changed (iOS spins them all). Plan changes go through `ProfileStore` (D36) | Same rule as D15 / D30; showing a section whose endpoint doesn't exist is what broke iOS's wallet | Done |
+| D43 | Orders and disputes use the backend's values. **Since backend DEC-17 (2026-10-31) those are the enum names, as for every other enum:** an order's type is `SALE` / `RENTAL` when listed, filtered and created; statuses are the `OrderStatus` names, and every one can be filtered on; formats are the format names (still matched case-insensitively). Dispute reasons, statuses and resolutions are their names too. (Before, order values were lowercase, with `pending`, `confirmed` and a `purchase` filter, and dispute values camelCase.) Fields the server leaves null are optional: an order's title, format and condition, a timeline step's date, a dispute's description and order snapshot. A rental's fields are read from the top level. A missing order or dispute (404, or the spec's 403) reads "no longer available"; filing's 400, 404 and 409 get their own messages instead of the server's text | The backend's values aren't iOS's or Phase 1's (ios-gaps G55, G56); same approach as D38 | Done |
+| D44 | Orders and disputes follow iOS where the blueprint differs: Purchases / Rentals only (no All, no status chips); iOS's order detail sections, not a poster header; File a Dispute is a screen with iOS's steps, for delivered orders only (Q5). Dispute status filters are chips, since iOS's six-way segmented control doesn't fit a phone. Left out, because the backend has no routes for them: Extend Rental, Send Message, Escalate and Accept Resolution (G58), so a dispute is read-only. Android adds: "File Dispute" on a delivered order opens the form for that order, and a filed dispute opens in the form's place (G57); a failed page says so with Try Again, and a tab switch drops the old tab's answer (G59); pull to refresh on Disputes; a dispute's desired resolution and resolved date; "Untitled item" for orders without a title; the tab and filter survive process death; a confirmation when the tracking number is copied, before Android 13 (which confirms copies itself) | Same rule as D15 / D30 / D42 | Done |
+| D45 | Paging is one `PagedList` (Appendix B's `PaginatedListState` plus its loader), shared by the order list, the dispute list and File a Dispute's picker: 1-based pages, one load at a time, starting over drops the answer in flight, items unique by id. Filing goes through a `@Singleton DisputeFilings`, which runs it in the application scope and counts filings so a dispute list on the back stack refreshes | iOS repeats its paging in each view, with the problems in G59; a lazy list can't show one key twice. The server takes a second dispute on an order (G60), so a filing cut short by leaving the screen and then tried again would file twice | Done |
+| D46 | The seller dashboard, insights and notifications follow iOS's screens, doing what they intend: optional review fields, formatted dates, "—" for no rating, the revenue's period (G65); a master switch that stays where it's put (G61). Collection Insights shows the most valuable copies where iOS has "Rarest Items", and says how much of the library its estimate covers | Same rule as D15 / D30 / D42 | Done |
+| D47 | Collection Insights is worked out from the library on the device; Invite Friends isn't offered at all | The backend has neither endpoint. Insights' flag is on by default, and the library has every number it needs, which is what the iOS repo's own EXP-009 prefers. Referrals have no client-side stand-in, so the row goes, as Payouts did (D42) | Done |
+| D48 | Notification changes go through a `@Singleton NotificationPreferencesStore` (per-user): shown at once over the server's last answer, sent one at a time in the application scope, and a refusal puts back only that change. Loads wait their turn | The server rewrites the whole preferences document on each change, so two at once can undo each other (G62); same pattern as D29 / AddressStore | Done |
 
 ## Open questions
 
@@ -407,16 +487,18 @@ Resolve these from the iOS source and supporting docs (check `docs/OPEN_QUESTION
 | Q2 | JSON raw values for `PublicNameSource`, `MFAMethod`; server date formats | P1 | `PublicNameSource`: `DISPLAY_NAME` / `FIRST_NAME`. `MFAMethod`: `sms` / `totp` / `email` (compared case-insensitively). Dates: ISO-8601 strings, with or without fractional seconds. All other enums are SCREAMING_SNAKE. ✅ |
 | Q3 | §16 lists seller dashboard, collection insights and referral endpoints that §7.4 has no interface for; `ListingDTO` has no endpoint | P1 | All three exist (`/v1/users/me/seller/dashboard`, `/collection/insights`, `/referral`, in iOS `ServiceLocator`). `ListingDTO` is unused on iOS too. ✅ |
 | Q4 | `accountRecoveryEnabled` gates a Login-screen link, but flags are fetched after auth. Is `/v1/feature-flags` callable unauthenticated, or does the cached value apply? | P4 | Flags require auth. iOS loads the cached flags at startup, so the Login link uses the last-known value (default off). ✅ |
-| Q5 | Screens referenced but not specified: LibraryItemDetail, HelpSupport, Appearance, `DecoFrame`, ChangePassword/DeleteAccount dialogs, FileDisputeSheet and the `canDispute` rule | P2, P5, P7, P8, P10 | `DecoFrame`: unused on iOS, not ported (D17). LibraryItemDetail (and the season screen it pushes): ported from the iOS views in Phase 5. The rest still open. |
+| Q5 | Screens referenced but not specified: LibraryItemDetail, HelpSupport, Appearance, `DecoFrame`, ChangePassword/DeleteAccount dialogs, FileDisputeSheet and the `canDispute` rule | P2, P5, P7, P8, P10 | `DecoFrame`: unused on iOS, not ported (D17). LibraryItemDetail (and the season screen it pushes): ported from the iOS views in Phase 5. HelpSupport: ported from iOS `HelpSupportView` in Phase 7 (D35). Appearance: iOS has no screen, only an inert row (D35). Change Password (a screen, D21) and the Delete Account dialog: ported from iOS `ChangePasswordView` and `SecurityView` in Phase 8. FileDisputeSheet: a screen (D21), ported from iOS `FileDisputeView` in Phase 10: order, reason, a description of 20+ characters, desired resolution. `canDispute`: the order is delivered, iOS's own rule ("Only delivered orders can be disputed"); the backend takes a dispute on any of the buyer's orders ✅ |
 | Q6 | Which endpoint provides `SeasonSummaryDTO` for TV details? | P6 | `GET /v1/media/tv/{flyksId}/seasons` (bare array) ✅ |
 | Q7 | Endpoint and payload for submitting impression batches | P13 | `POST /v1/telemetry/impressions {rows:[{eventId, source, clientTs, itemIds≤20, scrollDepth, dwellMs?}]}`; 404 = flag off ✅ |
-| Q8 | Barcode lookup: dedicated endpoint, or search with the raw code? | P12 | `GET /v1/search/barcode?upc=` (404 = unknown) + `POST /v1/media/submissions`; both pending on the backend (DEP-12) ✅ |
+| Q8 | Barcode lookup: dedicated endpoint, or search with the raw code? | P12 | `GET /v1/search/barcode?upc=` with the raw scanner string (404 = unknown) + `POST /v1/media/submissions`. Both shipped (DEP-12); since DEP-16 (2026-10-14) the lookup answers `{item, status, votes, votesAgainst, alternatives, yourVote}` ✅ |
 | Q9 | Email verification: deep link / App Links domain and format? | P4 | None, matching iOS (no URL scheme, Universal Links or associated domains). The link opens wherever the backend's email points; the user then signs in. App Links can come later alongside iOS Universal Links (needs a link format + `assetlinks.json`). ✅ |
-| Q10 | `androidx.biometric` is in the stack, but no feature uses it. What does iOS do with biometrics? | P8 | |
-| Q11 | Push notifications: there's a preferences screen but no FCM in the stack. Is push in scope? | P11 | |
+| Q10 | `androidx.biometric` is in the stack, but no feature uses it. What does iOS do with biometrics? | P8 | Nothing: no LocalAuthentication anywhere in the iOS app. The dependency is removed; nothing to port ✅ |
+| Q11 | Push notifications: there's a preferences screen but no FCM in the stack. Is push in scope? | P11 | No. The backend has no push service or device registration and sends no category email, and iOS registers for nothing. The preferences are stored only; FCM and `POST_NOTIFICATIONS` wait for a backend that can send (ios-gaps G66) ✅ |
 | Q12 | Membership tiers (price, features): from the API or hard-coded? | P9 | Hard-coded on the client (`MembershipTierInfo.allTiers`) ✅ |
 | Q13 | The MFA challenge subtitle depends on the method, but the login response has no method field | P4 | It doesn't on iOS: one subtitle ("Enter the code from your authenticator app, the SMS we sent, or a backup code.") and one free-text field; the server works out the code type. The blueprint's 6-digit numeric auto-submit field would block backup codes. ✅ |
 | Q14 | When is the backup-codes-remaining alert shown (threshold)? | P4 | No threshold: after every backup-code sign-in (the server sends `backupCodesRemaining` only then). Title "Backup Code Used"; messages for 0 / 1–2 / 3+ from iOS `BackupCodeAlertContext`; "Go to Security" at ≤ 2 switches to the Profile tab. ✅ |
+| Q15 | Telemetry session: the backend's brief says one id per "app session (foreground run)" and asks iOS whether that's the right boundary (its §9 Q2); iOS uses one per launch, and Android does the same. Should both apps start a new session after some time in the background? | P13 | Open (backend + iOS). Kept per launch so the platforms count sessions alike |
+| Q16 | Impression `scrollDepth`: the brief says an unscrolled row is `0`, and also that depth answers "did they see item 15?". iOS sends the furthest poster drawn (about 2 on a phone before scrolling); Android sends the furthest poster at least half shown. Which does the analysis expect? | P13 | Open (backend). Android stays close to iOS (furthest poster shown) until answered |
 
 ---
 
@@ -445,6 +527,15 @@ Any key can also be passed as a Gradle property for one build, which wins over `
 
 ## Changelog
 
+- **2026-10-31**: Backend DEC-17: order and dispute values are now the backend's enum names, in and out (`SALE`, `PENDING_PAYMENT`, `UNDER_REVIEW`, `NOT_AS_DESCRIBED`, `FULL_REFUND`, `FOUR_K_ULTRA_HD`, …), so the enums' `raw` values are the names. `OrderType.filterValue` is gone: the list filters by `SALE` / `RENTAL`, and creating an order sends `SALE` for a purchase. Fixtures and previews follow. D43 updated. 452 JVM tests pass; the on-device tests compile, not run.
+- **2026-10-18**: `backend-gaps.md` finished, for the backend owner. Every route Android calls was diffed against the backend's controllers, with parameters, body fields and enum spellings: all match apart from the known missing routes. Most items were checked in the backend code. New: a rejected password on lost-password reset reads as a bad link, 429s show the server's developer text, no order can ever be disputed (orders never reach delivered), and no client can list or buy. Added [Backend follow-ups](#backend-follow-ups) (H1–H5); the scanned UPC on add (H5) waits on the backend.
+- **2026-10-17**: Phase 11 built: Seller Dashboard, Collection Insights (worked out from the library: the backend has no insights endpoint, though its flag is on by default) and Notifications, its changes sent one at a time. Invite Friends isn't offered (no referral endpoint). No FCM (Q11: nothing on the backend sends). Every route now has its real screen; `CenteredSpinner` and `QuietNotice` moved to the shared components. 23 JVM tests. Written, not yet run: 3 on-device tests and an emulator click-through. New iOS gaps G61–G66; G63 is the serious one (a row everyone sees that always fails).
+- **2026-10-17**: Phase 10 built: Orders & Rentals, Order Detail, Disputes, Dispute Detail and File a Dispute, on a shared `PagedList`. The backend source showed its order values are lowercase and its dispute values camelCase, which iOS (and Phase 1) didn't use, so iOS's order history and dispute filing can never work (G55, G56). The backend has no routes to extend a rental or to message on, accept or escalate a dispute, so those are left out (G58). 38 JVM tests. Written, not yet run: 8 on-device tests and an emulator click-through. New iOS gaps G55–G60; G60 is the backend's (no sort order, duplicate disputes accepted, a lost write answering 201). `MainNavigationTest` uses its own Profile stand-ins again.
+- **2026-10-16**: Phase 9 built: Payment Wallet (cards, Stripe's sheet for adding one, default, removal), Addresses (list and form, per-user `AddressStore`), Membership (plans, change, cancel, resume) through `ProfileStore`. The backend has no payout or billing-history endpoints, so both are left out; iOS's payout call breaks its whole wallet (G53). Stripe failures no longer show Stripe's raw message. `SecurityPage` became the shared `GroupedPage`. 37 JVM tests. Written, not yet run: 5 on-device tests, an emulator click-through, and a Stripe test card (no keys configured). New iOS gaps G53–G54.
+- **2026-10-16**: Phase 13 built: row-views on the Discover rows, batched to `/v1/telemetry/impressions`, flushed when the app stops and when leaving Discover; platform and app version headers. Built to the backend's client brief, which iOS misses in places: rows stay "in view" through the background, ids are cut to 20, retries never stop. 24 JVM tests. Written, not yet run: 2 on-device tests and an emulator click-through. Open with the backend: the session boundary (Q15) and what depth an unscrolled row has (Q16). New iOS gaps G50–G52.
+- **2026-10-16**: Phase 12 built: the barcode button, camera scanning (CameraX + ML Kit) with its permission paths, and iOS's flow for found and unknown discs, against the live endpoints. The backend source showed both endpoints shipped and the lookup's answer changed shape on 2026-10-14 (DEP-16), which iOS's dormant code doesn't handle. 23 JVM tests. Written, not yet run: 18 on-device tests and an emulator click-through. Not built: DEP-16's voting and flagging. New iOS gaps G48–G49; G13 rewritten (now High) and G36 extended.
+- **2026-10-15**: Phase 8 built: Security, Change Password, Two-Factor setup (SMS and authenticator, QR via ZXing), disabling methods, backup codes shown once behind `FLAG_SECURE`, Devices (sessions and trusted devices), account deletion. The backend source showed its MFA error codes had changed under iOS and Phase 1: they are mapped by code now, and endpoint 401s are no longer refreshed and resent. 43 JVM tests. Written but not run, paused at your request: 13 on-device tests and the emulator click-through. `androidx.biometric` removed (Q10). New iOS gaps G40–G47; G44 is the serious one (a regenerated authenticator never takes effect).
+- **2026-10-15**: Phase 7 built: `ProfileStore` with a per-user cache, the flag-driven Profile screen, Edit Profile, avatar upload (re-encoded to JPEG) and removal, Help & Support. 31 JVM tests. Written but not yet run, paused at your request: 15 on-device tests and the emulator click-through against a scripted mock. Phase 2's component gallery is no longer reachable in the app (its `@Preview` remains). New iOS gaps G37–G39.
 - **2026-10-14**: Phase 6 built: Discover's eight rows with their staleness rules, search, the title screen and the add sheet (per-season copies). 38 JVM + 12 on-device tests; every flow clicked through on the emulator against a scripted mock (row failure and retry, failed search, partly failed add, pull to refresh, leaving the tab, process death on a detail screen), with each request's `X-Flyk-Source` checked. Pending, with Phases 4–5: a run against the dev API, which can't be reached. New iOS gaps G33–G36; G5 corrected (iOS never shows the search error).
 - **2026-10-10**: Phase 5 built: `LibraryStore` with paging, optimistic edit / remove and per-account reset; the Library, title and season screens and the edit sheet. 60 JVM + 13 on-device tests; every flow clicked through on the emulator against a scripted mock (two accounts, forced failures, 25 titles over three pages). Paging and payloads checked against the backend source. Pending, with Phase 4: a run against the dev API. New iOS gaps G22–G32; G16 confirmed (the server pages at 20).
 - **2026-10-08**: Phase 4 built: real Login, MFA challenge and reset, registration, password recovery, logout, cached feature flags. 36 JVM + 2 on-device tests; every flow clicked through on the emulator against a scripted mock. Pending: a run against the dev API, which was down.

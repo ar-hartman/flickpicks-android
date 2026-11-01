@@ -1,9 +1,12 @@
 package com.flykpicks.android.api
 
+import com.flykpicks.android.BuildConfig
 import com.flykpicks.android.api.endpoints.AuthApi
 import com.flykpicks.android.api.endpoints.ProfileApi
 import com.flykpicks.android.api.endpoints.SearchApi
+import com.flykpicks.android.api.endpoints.SecurityApi
 import com.flykpicks.android.model.auth.JWTLoginRequest
+import com.flykpicks.android.model.profile.MFAVerifyRequest
 import com.flykpicks.android.testing.FIXED_NOW
 import com.flykpicks.android.testing.PROFILE_JSON
 import com.flykpicks.android.testing.REFRESH_JSON
@@ -63,6 +66,8 @@ class AuthNetworkTest {
         assertEquals("Bearer access-1", request.headers["Authorization"])
         assertEquals(net.telemetry.sessionId, request.headers["X-Flyk-Session"])
         assertEquals(FIXED_NOW.toString(), request.headers["X-Flyk-Client-Ts"])
+        assertEquals("android", request.headers["X-Flyk-Platform"])
+        assertEquals(BuildConfig.VERSION_NAME, request.headers["X-Flyk-App-Version"])
     }
 
     @Test
@@ -85,6 +90,8 @@ class AuthNetworkTest {
         val request = takeRequest()
         assertNull(request.headers["X-Flyk-Session"])
         assertNull(request.headers["X-Flyk-Client-Ts"])
+        assertNull(request.headers["X-Flyk-Platform"])
+        assertNull(request.headers["X-Flyk-App-Version"])
     }
 
     @Test
@@ -121,6 +128,36 @@ class AuthNetworkTest {
         assertEquals("Bearer access-2", takeRequest().headers["Authorization"])
         assertEquals("access-2", net.tokenStore.accessToken())
         assertEquals("refresh-2", net.tokenStore.refreshToken())
+    }
+
+    @Test
+    fun a401TheEndpointAnswered_isNotRefreshedOrResent() = runBlocking {
+        net.signIn(access = "access-1", refresh = "refresh-1")
+        // A mistyped MFA code: resending it would count twice towards the lockout.
+        server.enqueue(json("""{"code":"invalid_code","message":"invalid_code"}""", code = 401))
+
+        val error = runCatching {
+            net.api<SecurityApi>().verifyTOTP(MFAVerifyRequest("000000"))
+        }.exceptionOrNull()
+
+        assertEquals(ApiError.Http(401, "invalid_code", "invalid_code"), error)
+        assertEquals(1, server.requestCount)
+        assertEquals("access-1", net.tokenStore.accessToken())
+        assertEquals("refresh-1", net.tokenStore.refreshToken())
+    }
+
+    @Test
+    fun the401sOfTheAuthFilter_andOnesWithoutACode_refresh() = runBlocking {
+        listOf("""{"code":"missing_bearer_token"}""", """{"code":"auth_error"}""", """{"error":"unauthorized"}""").forEach { body ->
+            net.signIn(access = "access-1", refresh = "refresh-1")
+            server.enqueue(json(body, code = 401))
+            server.enqueue(json(REFRESH_JSON))
+            server.enqueue(json(PROFILE_JSON))
+
+            net.api<ProfileApi>().fetchProfile()
+
+            assertEquals(body, "access-2", net.tokenStore.accessToken())
+        }
     }
 
     @Test

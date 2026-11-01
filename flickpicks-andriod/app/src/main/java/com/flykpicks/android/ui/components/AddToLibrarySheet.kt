@@ -120,7 +120,7 @@ fun AddToLibrarySheet(
     onSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    LibraryItemSheet(isBusy = state.isSaving, onDismiss = onCancel) {
+    GroupedSheet(isBusy = state.isSaving, onDismiss = onCancel) {
         AddToLibraryContent(title, posterUrl, flyksId, state, seasons, seasonsLoading, onEdit, onSave, onCancel)
     }
 }

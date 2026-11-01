@@ -8,6 +8,7 @@ import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.DisputeService
 import com.flykpicks.android.service.FeatureFlagService
 import com.flykpicks.android.service.GenreService
+import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.service.LibraryService
 import com.flykpicks.android.service.MembershipService
 import com.flykpicks.android.service.NotificationSettingsService
@@ -18,9 +19,13 @@ import com.flykpicks.android.service.RecommendationsService
 import com.flykpicks.android.service.SearchService
 import com.flykpicks.android.service.SecurityService
 import com.flykpicks.android.service.TelemetryService
+import com.flykpicks.android.store.AddressStore
+import com.flykpicks.android.store.DisputeFilings
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.LibraryStore
+import com.flykpicks.android.store.NotificationPreferencesStore
 import com.flykpicks.android.store.PerUserState
+import com.flykpicks.android.store.ProfileStore
 import com.flykpicks.android.store.RecommendationsStore
 import com.flykpicks.android.store.SearchStore
 import com.flykpicks.android.store.TokenStore
@@ -68,6 +73,11 @@ class DependencyGraphTest {
     @Inject lateinit var libraryStore: LibraryStore
     @Inject lateinit var recommendationsStore: RecommendationsStore
     @Inject lateinit var searchStore: SearchStore
+    @Inject lateinit var profileStore: ProfileStore
+    @Inject lateinit var impressionBatcher: ImpressionBatcher
+    @Inject lateinit var addressStore: AddressStore
+    @Inject lateinit var disputeFilings: DisputeFilings
+    @Inject lateinit var notificationPreferences: NotificationPreferencesStore
     @Inject lateinit var perUserState: Set<@JvmSuppressWildcards PerUserState>
 
     @Before
@@ -87,6 +97,9 @@ class DependencyGraphTest {
 
     @Test
     fun everyPerUserStore_isInTheSetThatAChangeOfSessionResets() {
-        assertEquals(setOf(libraryStore, recommendationsStore, searchStore), perUserState)
+        assertEquals(
+            setOf(libraryStore, recommendationsStore, searchStore, profileStore, impressionBatcher, addressStore, notificationPreferences),
+            perUserState,
+        )
     }
 }

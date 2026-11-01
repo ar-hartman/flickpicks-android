@@ -18,7 +18,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navigation
 import androidx.test.espresso.Espresso
+import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_DISPUTE_ID
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_FLYKS_ID
+import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_ID
+import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_ORDER_ID
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_SEASON
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_SOURCE
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_TITLE_ID
@@ -29,9 +32,8 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Tab and back-stack behavior of the signed-in shell, driven through placeholder screens. The
- * Library and Discover tabs' real screens need Hilt and a server, so stand-in graphs with the
- * same routes take their place here.
+ * Tab and back-stack behavior of the signed-in shell, driven through placeholder screens. The real
+ * screens need Hilt and a server, so stand-in graphs with the same routes take their place here.
  */
 class MainNavigationTest {
 
@@ -54,7 +56,7 @@ class MainNavigationTest {
                 ) { nav ->
                     placeholderLibraryGraph(nav)
                     placeholderSearchGraph(nav)
-                    profileGraph(nav, ShellPlaceholderActions(signOut = {}, showToast = {}))
+                    placeholderProfileGraph(nav)
                 }
             }
         }
@@ -151,6 +153,19 @@ class MainNavigationTest {
         open("Edit 1 Main St")
         assertShowing("id = addr-1")
     }
+
+    @Test
+    fun fileDispute_takesAnOrder_orNone() {
+        tab("Profile").performClick()
+        open("Disputes")
+        open("File New Dispute")
+        assertShowing("orderId = —")
+        Espresso.pressBack()
+        Espresso.pressBack()
+        open("Orders & Rentals")
+        open("File Dispute for order 1/2")
+        assertShowing("orderId = order 1/2")
+    }
 }
 
 private fun NavGraphBuilder.placeholderLibraryGraph(nav: NavController) {
@@ -212,6 +227,59 @@ private fun NavGraphBuilder.placeholderSearchGraph(nav: NavController) {
                 onBack = nav::popBackStack,
                 args = listOf(ARG_FLYKS_ID to entry.arguments?.getString(ARG_FLYKS_ID), ARG_SOURCE to entry.arguments?.getString(ARG_SOURCE)),
             )
+        }
+    }
+}
+
+private fun NavGraphBuilder.placeholderProfileGraph(nav: NavController) {
+    fun link(label: String, route: String) = PlaceholderLink(label, { nav.navigate(route) })
+
+    navigation(startDestination = MainTab.Profile.startRoute, route = MainTab.Profile.graphRoute) {
+        composable(NavRoutes.Profile.route) {
+            TabRootPlaceholder(
+                title = "Profile",
+                phase = 7,
+                links = listOf(
+                    link("Privacy & Security", NavRoutes.Security.route),
+                    link("Shipping Addresses", NavRoutes.AddressList.route),
+                    link("Orders & Rentals", NavRoutes.OrderHistory.route),
+                    link("Disputes", NavRoutes.DisputeList.route),
+                ),
+            )
+        }
+        composable(NavRoutes.Security.route) { PushedPlaceholder("Security", 8, nav::popBackStack) }
+        composable(NavRoutes.AddressList.route) {
+            PushedPlaceholder(
+                "Addresses", 9, nav::popBackStack,
+                links = listOf(link("New Address", NavRoutes.AddressForm.build()), link("Edit 1 Main St", NavRoutes.AddressForm.build("addr-1"))),
+            )
+        }
+        composable(
+            NavRoutes.AddressForm.route,
+            arguments = listOf(navArgument(ARG_ID) { type = NavType.StringType; nullable = true; defaultValue = null }),
+        ) { entry ->
+            PushedPlaceholder("Address", 9, nav::popBackStack, args = listOf(ARG_ID to entry.arguments?.getString(ARG_ID)))
+        }
+        composable(NavRoutes.OrderHistory.route) {
+            PushedPlaceholder(
+                "Orders & Rentals", 10, nav::popBackStack,
+                links = listOf(link("File Dispute for order 1/2", NavRoutes.FileDispute.build("order 1/2"))),
+            )
+        }
+        composable(NavRoutes.DisputeList.route) {
+            PushedPlaceholder(
+                "Disputes", 10, nav::popBackStack,
+                links = listOf(link("File New Dispute", NavRoutes.FileDispute.build()), link("Dispute #77", NavRoutes.DisputeDetail.build("dispute-77"))),
+            )
+        }
+        composable(
+            NavRoutes.FileDispute.route,
+            arguments = listOf(navArgument(ARG_ORDER_ID) { type = NavType.StringType; nullable = true; defaultValue = null }),
+        ) { entry ->
+            PushedPlaceholder("File a Dispute", 10, nav::popBackStack, args = listOf(ARG_ORDER_ID to entry.arguments?.getString(ARG_ORDER_ID)))
+        }
+        composable(NavRoutes.DisputeDetail.route) { entry ->
+            PushedPlaceholder("Dispute", 10, nav::popBackStack, args = listOf(ARG_DISPUTE_ID to entry.arguments?.getString(ARG_DISPUTE_ID)))
         }
     }
 }

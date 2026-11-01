@@ -1,6 +1,7 @@
 package com.flykpicks.android.service
 
 import com.flykpicks.android.api.endpoints.ProfileApi
+import com.flykpicks.android.model.profile.ProfileError
 import com.flykpicks.android.model.profile.PublicNameSource
 import com.flykpicks.android.model.profile.UpdateProfileRequest
 import com.flykpicks.android.model.profile.UserProfileDTO
@@ -15,15 +16,31 @@ class ProfileService @Inject constructor(private val api: ProfileApi) {
 
     suspend fun fetchProfile(): UserProfileDTO = api.fetchProfile()
 
-    /** Only non-null fields are sent. */
+    /**
+     * Only non-null fields are sent. A display name someone else has fails with
+     * [ProfileError.DisplayNameTaken]; one the server's rules reject, with
+     * [ProfileError.InvalidDisplayName].
+     */
     suspend fun updateProfile(
         firstName: String? = null,
         lastName: String? = null,
         displayName: String? = null,
         publicNameSource: PublicNameSource? = null,
-    ): UserProfileDTO = api.updateProfile(UpdateProfileRequest(firstName, lastName, displayName, publicNameSource))
+    ): UserProfileDTO =
+        mapHttpErrors({
+            when (it.serverCode) {
+                "display_name_taken" -> ProfileError.DisplayNameTaken
+                "display_name_invalid" -> ProfileError.InvalidDisplayName(it.serverMessage)
+                else -> null
+            }
+        }) {
+            api.updateProfile(UpdateProfileRequest(firstName, lastName, displayName, publicNameSource))
+        }
 
-    /** Returns the new avatar URL. */
+    /**
+     * Returns the new avatar URL. The server takes JPEG or PNG up to 5 MB and re-encodes it;
+     * anything else fails with its own message (`avatar_unsupported_type`, `upload_too_large`, …).
+     */
     suspend fun uploadAvatar(imageData: ByteArray, mimeType: String = "image/jpeg"): String {
         val extension = if (mimeType == "image/png") "png" else "jpg"
         val part = MultipartBody.Part.createFormData(

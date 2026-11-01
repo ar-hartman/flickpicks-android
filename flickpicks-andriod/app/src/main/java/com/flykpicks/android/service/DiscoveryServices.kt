@@ -84,18 +84,18 @@ sealed class BarcodeServiceError(detail: String) : Exception(detail), UserFacing
 }
 
 /**
- * UPC lookup and unknown-title submission. The endpoints are pending on the backend (iOS DEP-12,
- * where they are stubbed out — ios-gaps.md G13); until they ship, lookup 404s and returns null.
+ * UPC lookup and unknown-title submission (backend DEP-12; iOS still has them stubbed out,
+ * ios-gaps.md G13). Titles are mapped with the genre table, so load it first.
  */
 @Singleton
 class BarcodeService @Inject constructor(
     private val api: MediaApi,
     private val genres: GenreTranslator,
 ) {
-    /** Null when the UPC isn't in the catalog; the UI then offers the submission form. */
+    /** Null when no title is mapped to the barcode; the UI then offers the submission form. */
     suspend fun lookupBarcode(upc: String): MediaItemImpl? =
         try {
-            api.barcode(upc).toMediaItemImpl(genres)
+            api.barcode(upc).item?.toMediaItemImpl(genres)
         } catch (e: ApiError.Http) {
             if (e.status == 404) null else throw e
         }

@@ -10,6 +10,7 @@ import com.flykpicks.android.store.RecommendationSection
 import com.flykpicks.android.store.SearchResults
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.SEARCH_PATH
+import com.flykpicks.android.testing.TestClock
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.TestStores
 import com.flykpicks.android.testing.errorJson
@@ -17,6 +18,7 @@ import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.mediaListJson
 import com.flykpicks.android.testing.movieItemJson
 import com.flykpicks.android.testing.path
+import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.tvItemJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Duration
 
 /** The Discover screen's state, against the production networking stack. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,7 +64,9 @@ class SearchViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel() = SearchViewModel(stores.search, stores.recommendations)
+    private val clock = TestClock()
+
+    private fun viewModel() = SearchViewModel(stores.search, stores.recommendations, stores.impressions, clock)
 
     private fun SearchViewModel.searchFor(text: String) = apply {
         updateQuery(text)
@@ -180,6 +185,23 @@ class SearchViewModelTest {
         vm.searchFor("heat")
 
         assertTrue(vm.results.value.generation > first)
+    }
+
+    // MARK: Impressions
+
+    @Test
+    fun leavingTheTab_endsTheRowsOnScreen_andSendsTheirImpressions() {
+        routes.on("v1/telemetry/impressions", status(202))
+        val owner = ViewModelStore()
+        val vm = ViewModelProvider(owner, factory { viewModel() })[SearchViewModel::class.java]
+        vm.onRowsInView(mapOf(RecommendationSection.POPULAR_TV.source to RowSighting(listOf("p1", "p2"), 1)))
+        clock.advance(Duration.ofSeconds(4))
+
+        owner.clear()
+
+        routes.awaitRequests("v1/telemetry/impressions", 1)
+        val body = routes.bodyOf("v1/telemetry/impressions")
+        assertTrue(body, body.contains(""""source":"recommendation.popularTV","clientTs":"2026-10-07T21:00:00Z","itemIds":["p1","p2"],"scrollDepth":1,"dwellMs":4000"""))
     }
 
     @Test

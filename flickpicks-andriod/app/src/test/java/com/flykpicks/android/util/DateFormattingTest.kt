@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
 
@@ -22,6 +23,12 @@ class DateFormattingTest {
     fun rejectsNonIsoInput() {
         assertNull(DateFormatting.parseInstant("2026-10-07"))
         assertNull(DateFormatting.parseInstant("yesterday"))
+    }
+
+    @Test
+    fun displayDate_takesABareDate_asIs() {
+        // Membership's renewal date: no time, so no zone to shift it by.
+        assertEquals("Nov 15, 2026", DateFormatting.displayDate("2026-11-15", ZoneId.of("Pacific/Honolulu"), Locale.US))
     }
 
     @Test

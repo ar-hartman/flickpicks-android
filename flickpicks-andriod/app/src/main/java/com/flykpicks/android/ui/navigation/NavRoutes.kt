@@ -9,7 +9,8 @@ import android.net.Uri
  * Differences from §4.2, following the iOS screens (plan D21): the library detail is keyed by
  * title id and has a TV-season child; Change Password and File Dispute are screens; MFA setup
  * takes no method (iOS picks it on the screen); there's no Trusted Devices screen (iOS shows
- * trusted devices inside Active Sessions).
+ * trusted devices inside Active Sessions). No Invite Friends: the backend has no referral endpoint
+ * (plan D47).
  */
 sealed class NavRoutes(val route: String) {
     // Auth
@@ -56,11 +57,14 @@ sealed class NavRoutes(val route: String) {
         fun build(disputeId: String) = "profile/disputes/${disputeId.encoded()}"
     }
 
-    // Not under profile/disputes/, where it would also match DisputeDetail's pattern.
-    data object FileDispute : NavRoutes("profile/file_dispute")
+    // Not under profile/disputes/, where it would also match DisputeDetail's pattern. With an
+    // order id it's for that order (from Order Detail); without, the user picks one.
+    data object FileDispute : NavRoutes("profile/file_dispute?$ARG_ORDER_ID={$ARG_ORDER_ID}") {
+        fun build(orderId: String? = null) =
+            if (orderId != null) "profile/file_dispute?$ARG_ORDER_ID=${orderId.encoded()}" else "profile/file_dispute"
+    }
     data object SellerDashboard : NavRoutes("profile/seller_dashboard")
     data object CollectionInsights : NavRoutes("profile/collection_insights")
-    data object Referral : NavRoutes("profile/referral")
     data object HelpSupport : NavRoutes("profile/help_support")
 
     companion object {

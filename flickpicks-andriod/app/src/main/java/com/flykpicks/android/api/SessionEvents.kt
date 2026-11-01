@@ -8,17 +8,21 @@ import javax.inject.Singleton
 
 sealed interface SessionEvent {
     /**
-     * The network layer cleared the session (tokens revoked or refresh rejected). The UI should
-     * return to Login and show [userMessage]. Device trust is kept.
+     * The session is over: the network layer cleared it (tokens revoked or refresh rejected), or
+     * the account was deleted. The UI should return to Login and show [userMessage].
      */
     data class Ended(val reason: Reason) : SessionEvent {
-        val userMessage: String get() = "Your session expired. Please sign in again."
+        val userMessage: String
+            get() = when (reason) {
+                Reason.ACCOUNT_DELETED -> "Your account has been deleted."
+                Reason.TOKEN_REVOKED, Reason.REFRESH_REJECTED -> "Your session expired. Please sign in again."
+            }
     }
 
-    enum class Reason { TOKEN_REVOKED, REFRESH_REJECTED }
+    enum class Reason { TOKEN_REVOKED, REFRESH_REJECTED, ACCOUNT_DELETED }
 }
 
-/** Signals from the network layer to the app shell (iOS `onAuthFailure`). */
+/** Signals from the network layer (iOS `onAuthFailure`) and account deletion to the app shell. */
 @Singleton
 class SessionEvents @Inject constructor() {
     private val _events = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 8)

@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,8 +55,10 @@ import com.flykpicks.android.ui.theme.FlykType
  * answer, then its posters, "Nothing to show yet.", or a failure with "Retry". A row that fails
  * to refresh keeps the posters it had.
  *
+ * [postersState] scrolls the posters; the feed reads it to tell how far the user got.
+ *
  * Not ported: iOS's "Based on what's trending" caption, which iOS never shows (its
- * `isFallback` is always false). Impressions come in Phase 13.
+ * `isFallback` is always false).
  */
 @Composable
 internal fun RecommendationRow(
@@ -64,6 +68,7 @@ internal fun RecommendationRow(
     onItemClick: (MediaItemImpl) -> Unit,
     modifier: Modifier = Modifier,
     posterWidth: Dp = DS.PosterWidthLarge,
+    postersState: LazyListState = rememberLazyListState(),
 ) {
     val waiting = state.isLoading && state.items.isEmpty()
     PosterRowFrame(
@@ -89,7 +94,7 @@ internal fun RecommendationRow(
             state.items.isEmpty() -> RowNotice(posterWidth) {
                 Text("Nothing to show yet.", style = FlykType.Subheadline, color = FlykColors.Ink.copy(alpha = 0.35f))
             }
-            else -> PosterLazyRow {
+            else -> PosterLazyRow(state = postersState) {
                 items(state.items) { item ->
                     SearchRowPosterCard(item, posterWidth, onClick = { onItemClick(item) })
                 }

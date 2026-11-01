@@ -167,6 +167,16 @@ class AuthService @Inject constructor(
 
     suspend fun clearDeviceTrust() = withContext(io) { tokenStore.clearTrust() }
 
+    /**
+     * Forgets a deleted account's session and this device's trust for it. Deletion revokes every
+     * session server-side, so there is nothing for [logout] to revoke: the call would only be
+     * rejected with `token_revoked` (iOS makes it anyway, ios-gaps.md G43).
+     */
+    suspend fun forgetDeletedAccount() = withContext(io) {
+        tokenStore.clear()
+        tokenStore.clearTrust()
+    }
+
     private fun mapMfaVerifyError(e: ApiError.Http): Throwable? = when {
         e.status == 401 && e.serverCode == "invalid_mfa_code" -> AuthError.InvalidMFACode(e.serverMessage)
         e.status == 401 -> AuthError.InvalidMFAChallenge(e.serverMessage)

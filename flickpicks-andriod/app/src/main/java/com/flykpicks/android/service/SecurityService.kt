@@ -27,9 +27,15 @@ import javax.inject.Singleton
 @Singleton
 class SecurityService @Inject constructor(private val api: SecurityApi) {
 
+    /**
+     * The server checks the current password and its own rules (8–128 characters, not in a known
+     * breach) and says why in its message. It signs out every other session and stops trusting
+     * every device, this one included.
+     */
     suspend fun changePassword(currentPassword: String, newPassword: String) =
         api.changePassword(ChangePasswordRequest(currentPassword, newPassword))
 
+    /** Revokes every session, this one included. A wrong password fails with the server's message. */
     suspend fun deleteAccount(password: String) = api.deleteAccount(DeleteAccountRequest(password))
 
     // MARK: MFA
@@ -37,60 +43,49 @@ class SecurityService @Inject constructor(private val api: SecurityApi) {
     suspend fun getMFAStatus(): MFAStatusDTO = api.getMFAStatus()
 
     suspend fun enrollSMS(phoneNumber: String): MFASmsEnrollResponse =
-        api.enrollSMS(MFASmsEnrollRequest(phoneNumber))
+        mapMfaErrors(rateLimited = { MFAError.SmsSendLimited(it.nextAllowedAt) }) {
+            api.enrollSMS(MFASmsEnrollRequest(phoneNumber))
+        }
 
     /** Returns backup codes; show them once. */
     suspend fun verifySMS(verificationId: String, code: String): MFAVerifyResponse =
-        api.verifySMS(MFASmsVerifyRequest(verificationId, code))
+        mapMfaErrors { api.verifySMS(MFASmsVerifyRequest(verificationId, code)) }
 
     suspend fun resendSMS(verificationId: String): MFASmsResendResponse =
-        try {
-            mapHttpErrors({ if (it.status == 404) MFAError.SmsVerificationNotFound else null }) {
-                api.resendSMS(MFASmsResendRequest(verificationId))
-            }
-        } catch (_: ApiError.RateLimited) {
-            // iOS intends this but its branch is unreachable (ios-gaps.md G1).
-            throw MFAError.SmsResendRateLimited
+        mapMfaErrors(rateLimited = { MFAError.SmsResendRateLimited(it.nextAllowedAt) }) {
+            api.resendSMS(MFASmsResendRequest(verificationId))
         }
 
-    suspend fun enrollTOTP(): TOTPEnrollResponse = api.enrollTOTP()
+    suspend fun enrollTOTP(): TOTPEnrollResponse = mapMfaErrors { api.enrollTOTP() }
 
-    /** Returns backup codes; show them once. */
-    suspend fun verifyTOTP(code: String): MFAVerifyResponse = api.verifyTOTP(MFAVerifyRequest(code))
+    /**
+     * Confirms the pending secret, from [enrollTOTP] or [regenerateTOTP], and returns a new set of
+     * backup codes; show them once.
+     */
+    suspend fun verifyTOTP(code: String): MFAVerifyResponse = mapMfaErrors { api.verifyTOTP(MFAVerifyRequest(code)) }
 
+    /**
+     * A new secret for the authenticator app. It stays pending, and the current one keeps working,
+     * until [verifyTOTP] confirms it with a code from the new one (within 10 minutes).
+     */
     suspend fun regenerateTOTP(): TOTPRegenerateResponse =
-        mapHttpErrors({
-            when (it.status) {
-                404 -> MFAError.TOTPNotEnrolled
-                409 -> MFAError.TOTPRegenerateRateLimited
-                else -> null
-            }
-        }) { api.regenerateTOTP() }
+        mapMfaErrors(rateLimited = { MFAError.TOTPRegenerateRateLimited(it.nextAllowedAt) }) { api.regenerateTOTP() }
 
+    /** The server stops trusting every device when a method is turned off. */
     suspend fun disable(method: MFAMethod, password: String) =
-        mapHttpErrors({
-            when (it.status) {
-                // The backend uses 400 for both cases without a sub-code; iOS splits them on the
-                // message text (ios-gaps.md G12).
-                400 -> if (it.serverMessage?.contains("last", ignoreCase = true) == true) {
-                    MFAError.DisableLastMethod
-                } else {
-                    MFAError.DisableWrongPassword
-                }
-                404 -> MFAError.DisableNotEnrolled
-                else -> null
-            }
-        }) { api.disableMFA(method.raw, MFADisableRequest(password)) }
+        mapMfaErrors { api.disableMFA(method.raw, MFADisableRequest(password)) }
 
-    /** View-once: the codes can't be fetched again. */
-    suspend fun regenerateBackupCodes(): BackupCodesRegenerateResponse = api.regenerateBackupCodes()
+    /** View-once: the codes can't be fetched again. Replaces the previous set. */
+    suspend fun regenerateBackupCodes(): BackupCodesRegenerateResponse = mapMfaErrors { api.regenerateBackupCodes() }
 
     // MARK: Sessions
 
     suspend fun listSessions(): List<SessionDTO> = api.listSessions()
 
+    /** The server also stops trusting that session's device. */
     suspend fun revokeSession(id: String) = api.revokeSession(id)
 
+    /** The server also stops trusting their devices; this one's session and trust are kept. */
     suspend fun revokeAllOtherSessions() = api.revokeAllOtherSessions(exceptCurrent = true)
 
     // MARK: Trusted devices
@@ -106,5 +101,40 @@ class SecurityService @Inject constructor(private val api: SecurityApi) {
         }
     }
 
+    /** This device included. */
     suspend fun stopTrustingAll() = api.stopTrustingAll()
+}
+
+/**
+ * Runs [block], turning the backend's MFA rejections into [MFAError]s; [rateLimited] decides what
+ * a 429 becomes. Other errors pass through.
+ */
+private inline fun <T> mapMfaErrors(
+    rateLimited: (ApiError.RateLimited) -> Throwable = { MFAError.Unexpected },
+    block: () -> T,
+): T =
+    try {
+        block()
+    } catch (e: ApiError.Http) {
+        throw mfaError(e)
+    } catch (e: ApiError.RateLimited) {
+        throw rateLimited(e)
+    }
+
+internal fun mfaError(e: ApiError.Http): Throwable = when (e.serverCode) {
+    "invalid_code" -> MFAError.InvalidCode
+    "invalid_verification", "verification_expired", "no_pending_enrollment", "enrollment_expired" -> MFAError.SetupExpired
+    "verification_locked" -> MFAError.SetupLocked
+    "invalid_phone_number" -> MFAError.InvalidPhoneNumber
+    "unsupported_phone_number" -> MFAError.UnsupportedPhoneNumber
+    "sms_unavailable" -> MFAError.SmsUnavailable
+    "totp_already_enabled" -> MFAError.TOTPAlreadyEnabled
+    "invalid_password" -> MFAError.DisableWrongPassword
+    "last_method_cannot_disable" -> MFAError.DisableLastMethod
+    "method_not_enabled" -> MFAError.DisableNotEnrolled
+    "stronger_factor_required" -> MFAError.StrongerFactorRequired
+    // The rest of the MFA table (`invalid_request`, `unknown_method`, `user_not_found`) carries a
+    // code or a developer's note as its message, not something to show.
+    "invalid_request", "unknown_method", "user_not_found" -> MFAError.Unexpected
+    else -> e
 }

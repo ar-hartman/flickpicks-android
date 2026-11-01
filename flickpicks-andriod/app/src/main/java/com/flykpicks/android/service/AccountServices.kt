@@ -14,6 +14,7 @@ import com.flykpicks.android.model.profile.UpdateNotificationPreferenceRequest
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Backend EP-069/070. The server stores the choices; nothing on it sends push or category email yet. */
 @Singleton
 class NotificationSettingsService @Inject constructor(private val api: NotificationsApi) {
 
@@ -32,7 +33,11 @@ class FeatureFlagService @Inject constructor(private val api: FeatureFlagApi) {
 @Singleton
 class AccountInsightsService @Inject constructor(private val api: InsightsApi) {
     suspend fun fetchSellerDashboard(): SellerDashboardDTO = api.sellerDashboard()
+
+    /** Not on the backend; unused (Collection Insights is worked out from the library). */
     suspend fun fetchCollectionInsights(): CollectionInsightsDTO = api.collectionInsights()
+
+    /** Not on the backend; unused until it is. */
     suspend fun fetchReferralInfo(): ReferralDTO = api.referral()
 }
 

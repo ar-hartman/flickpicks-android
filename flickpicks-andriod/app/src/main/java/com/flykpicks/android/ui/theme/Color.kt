@@ -46,4 +46,7 @@ object FlykColors {
 
     /** Hairline between rows of a grouped card (iOS `separator`). */
     val GroupedSeparator = Color(0x4A3C3C43)
+
+    /** Section headers and footers of a grouped list (iOS `secondaryLabel`). */
+    val GroupedSecondaryText = Color(0x993C3C43)
 }

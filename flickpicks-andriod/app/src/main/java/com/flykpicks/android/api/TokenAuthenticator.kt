@@ -16,6 +16,10 @@ import java.io.IOException
  * Handles 401s on authenticated requests (blueprint §7.3, plan D2 / D14):
  *
  * - `token_revoked` → clear the session (keeping device trust) and emit [SessionEvent.Ended]; no retry.
+ * - A 401 the endpoint itself answered, such as a wrong password (`invalid_password`) or MFA code
+ *   (`invalid_code`), is about the request, not the token: it is returned as is. Refreshing and
+ *   resending it would submit the wrong code twice, which counts twice towards the lockout. iOS
+ *   does that (ios-gaps.md G40). Only the auth filter's own codes, or a 401 without one, refresh.
  * - Otherwise refresh once — serialized, so concurrent 401s share a single refresh — and retry
  *   the request with the new token. A request is retried at most once.
  * - Refresh rejected by the server (4xx) → clear the session and emit [SessionEvent.Ended].
@@ -40,10 +44,12 @@ class TokenAuthenticator(
         val failedToken = request.header(AUTHORIZATION_HEADER)?.removePrefix("Bearer ") ?: return null
         if (response.priorResponse?.code == 401) return null
 
-        if (serverCode(response) == TOKEN_REVOKED) {
+        val code = serverCode(response)
+        if (code == TOKEN_REVOKED) {
             endSession(SessionEvent.Reason.TOKEN_REVOKED)
             return null
         }
+        if (code != null && code !in TOKEN_REJECTED_CODES) return null
 
         synchronized(lock) {
             // Session cleared (logout / revocation) while this request was in flight.
@@ -107,6 +113,9 @@ class TokenAuthenticator(
     private companion object {
         const val TAG = "TokenAuthenticator"
         const val TOKEN_REVOKED = "token_revoked"
+
+        /** What the backend's `JWTAuthFilter` answers when the bearer token itself is the problem. */
+        val TOKEN_REJECTED_CODES = setOf("missing_bearer_token", "empty_bearer_token", "invalid_token", "auth_error")
         const val ENVELOPE_PEEK_BYTES = 4096L
     }
 }

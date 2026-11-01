@@ -1,5 +1,6 @@
 package com.flykpicks.android.service
 
+import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.UserFacingError
 import com.flykpicks.android.api.endpoints.AddressApi
 import com.flykpicks.android.api.endpoints.DisputeApi
@@ -8,6 +9,7 @@ import com.flykpicks.android.api.endpoints.OrderApi
 import com.flykpicks.android.api.endpoints.PaymentApi
 import com.flykpicks.android.model.PaginatedResponse
 import com.flykpicks.android.model.enums.DisputeReason
+import com.flykpicks.android.model.enums.DisputeStatus
 import com.flykpicks.android.model.enums.MembershipTier
 import com.flykpicks.android.model.enums.OrderStatus
 import com.flykpicks.android.model.enums.OrderType
@@ -38,18 +40,26 @@ import javax.inject.Singleton
 
 private const val PAGE_SIZE = 20
 
+/**
+ * Orders (backend EP-044–046, `OrderService`). Lists filter by `purchase` / `rental` and by one
+ * status; the server answers 404 for an order that isn't the caller's.
+ */
 @Singleton
 class OrderService @Inject constructor(private val api: OrderApi) {
 
+    /** [type] BOTH / NONE / DEFAULT can't be filtered on and list all. */
     suspend fun fetchOrders(
         type: OrderType?,
         status: OrderStatus?,
         page: Int,
         limit: Int = PAGE_SIZE,
-    ): PaginatedResponse<OrderDTO> = api.fetchOrders(page, limit, type?.raw, status?.raw)
+    ): PaginatedResponse<OrderDTO> =
+        api.fetchOrders(page, limit, type?.takeIf { it == OrderType.SALE || it == OrderType.RENTAL }?.raw, status?.raw)
 
-    suspend fun fetchOrderDetail(id: String): OrderDetailDTO = api.fetchOrderDetail(id)
+    suspend fun fetchOrderDetail(id: String): OrderDetailDTO =
+        mapHttpErrors({ if (it.status == 404) OrderError.OrderNotFound else null }) { api.fetchOrderDetail(id) }
 
+    /** Not on the backend (no rental routes); unused until it is. */
     suspend fun extendRental(rentalId: String, additionalDays: Int): OrderDTO =
         api.extendRental(rentalId, ExtendRentalRequest(additionalDays))
 
@@ -69,65 +79,98 @@ sealed class PaymentError(detail: String) : Exception(detail), UserFacingError {
         override val userMessage get() = "This payment method is no longer available."
     }
 
-    data object LastPaymentMethod : PaymentError("last_payment_method") {
-        override val userMessage get() = "You must keep at least one payment method on file."
-    }
-
     data object ProcessorUnavailable : PaymentError("processor_unavailable") {
         override val userMessage get() = "Payments temporarily unavailable — try again."
     }
 }
 
+/**
+ * Saved cards (backend EP-055–058, `PaymentMethodService`). Every call that reaches Stripe answers
+ * 502 `stripe_error` when Stripe fails, its message Stripe's own; those read as
+ * [PaymentError.ProcessorUnavailable]. The server has no "keep one card" rule, so iOS's 400 →
+ * "last payment method" mapping is dead code and isn't ported.
+ */
 @Singleton
 class PaymentService @Inject constructor(private val api: PaymentApi) {
 
-    suspend fun fetchPaymentMethods(): List<PaymentMethodDTO> = api.fetchPaymentMethods()
+    suspend fun fetchPaymentMethods(): List<PaymentMethodDTO> = mapHttpErrors(::processorErrors) { api.fetchPaymentMethods() }
 
     /** The client secret drives Stripe PaymentSheet in setup mode (blueprint §15.1). */
-    suspend fun createSetupIntent(): SetupIntentResponse = api.createSetupIntent()
+    suspend fun createSetupIntent(): SetupIntentResponse = mapHttpErrors(::processorErrors) { api.createSetupIntent() }
 
-    suspend fun removePaymentMethod(id: String) =
-        mapHttpErrors({
-            when (it.status) {
-                400 -> PaymentError.LastPaymentMethod
-                404 -> PaymentError.PaymentMethodNotFound
-                502 -> PaymentError.ProcessorUnavailable
-                else -> null
-            }
-        }) { api.removePaymentMethod(id) }
+    suspend fun removePaymentMethod(id: String) = mapHttpErrors(::cardErrors) { api.removePaymentMethod(id) }
 
-    suspend fun setDefault(id: String) =
-        mapHttpErrors({ if (it.status == 404) PaymentError.PaymentMethodNotFound else null }) {
-            api.setDefault(id)
-        }
+    suspend fun setDefault(id: String) = mapHttpErrors(::cardErrors) { api.setDefault(id) }
 
+    /** Not on the backend (no payout or Stripe Connect endpoints); unused until it is. */
     suspend fun fetchPayoutStatus(): PayoutStatusDTO = api.fetchPayoutStatus()
 
-    /** Open the returned URL in a Custom Tab (Stripe Connect onboarding). */
+    /** Not on the backend; unused until it is. Open the returned URL in a Custom Tab (Stripe Connect onboarding). */
     suspend fun startPayoutOnboarding(): PayoutOnboardResponse = api.startPayoutOnboarding()
+
+    private fun processorErrors(e: ApiError.Http): Exception? = if (e.status == 502) PaymentError.ProcessorUnavailable else null
+
+    // A card that isn't this account's (or no longer is) is a 404.
+    private fun cardErrors(e: ApiError.Http): Exception? =
+        if (e.status == 404) PaymentError.PaymentMethodNotFound else processorErrors(e)
 }
 
+sealed class DisputeError(detail: String) : Exception(detail), UserFacingError {
+    /** Not one of the caller's disputes: 404, or the 403 the backend spec names (EP-072). */
+    data object NotFound : DisputeError("dispute_not_found") {
+        override val userMessage get() = "This dispute is no longer available."
+    }
+
+    /** The backend spec's 409 for a second dispute on an order (EP-073); the server doesn't refuse one yet. */
+    data object AlreadyFiled : DisputeError("dispute_exists") {
+        override val userMessage get() = "This order already has a dispute."
+    }
+
+    /** A 400: a reason or resolution the server doesn't know. Its message names the field, so it isn't shown. */
+    data object Refused : DisputeError("invalid_request") {
+        override val userMessage get() = "Couldn't file the dispute. Please try again."
+    }
+}
+
+/**
+ * Disputes (backend EP-072–074, `DisputeService`). The backend files and shows disputes but can't
+ * act on them: it has no message, accept or escalate routes, so those calls are unused.
+ */
 @Singleton
 class DisputeService @Inject constructor(private val api: DisputeApi) {
 
-    /** [status] is a `DisputeStatus.raw`; null lists all. */
-    suspend fun fetchDisputes(status: String?, page: Int, limit: Int = PAGE_SIZE): PaginatedResponse<DisputeDTO> =
-        api.fetchDisputes(page, limit, status)
+    /** [status] null lists all. */
+    suspend fun fetchDisputes(status: DisputeStatus?, page: Int, limit: Int = PAGE_SIZE): PaginatedResponse<DisputeDTO> =
+        api.fetchDisputes(page, limit, status?.raw)
 
-    suspend fun fetchDisputeDetail(id: String): DisputeDetailDTO = api.fetchDisputeDetail(id)
+    suspend fun fetchDisputeDetail(id: String): DisputeDetailDTO =
+        mapHttpErrors({ if (it.status == 403 || it.status == 404) DisputeError.NotFound else null }) {
+            api.fetchDisputeDetail(id)
+        }
 
+    /** Answers the new dispute. A 404 means the order isn't the caller's. */
     suspend fun fileDispute(
         orderId: String,
         reason: DisputeReason,
         description: String,
         desiredResolution: ResolutionType,
-    ): DisputeDTO = api.fileDispute(FileDisputeRequest(orderId, reason.raw, description, desiredResolution.raw))
+    ): DisputeDetailDTO = mapHttpErrors({
+        when (it.status) {
+            400 -> DisputeError.Refused
+            404 -> OrderError.OrderNotFound
+            409 -> DisputeError.AlreadyFiled
+            else -> null
+        }
+    }) { api.fileDispute(FileDisputeRequest(orderId, reason.raw, description, desiredResolution.raw)) }
 
+    /** Not on the backend; unused until it is. */
     suspend fun sendMessage(disputeId: String, content: String): DisputeMessageDTO =
         api.sendMessage(disputeId, SendDisputeMessageRequest(content))
 
+    /** Not on the backend; unused until it is. */
     suspend fun acceptResolution(disputeId: String) = api.acceptResolution(disputeId)
 
+    /** Not on the backend; unused until it is. */
     suspend fun escalate(disputeId: String) = api.escalate(disputeId)
 }
 
@@ -164,7 +207,7 @@ class AddressService @Inject constructor(private val api: AddressApi) {
 
     suspend fun updateAddress(address: AddressDTO): AddressDTO {
         val id = requireNotNull(address.id) { "Cannot update an address without an id" }
-        return api.updateAddress(id, address)
+        return mapHttpErrors({ if (it.status == 404) AddressError.NotFound else null }) { api.updateAddress(id, address) }
     }
 
     suspend fun deleteAddress(id: String) =

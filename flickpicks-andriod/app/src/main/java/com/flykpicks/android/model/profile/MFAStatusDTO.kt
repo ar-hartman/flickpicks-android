@@ -2,6 +2,7 @@ package com.flykpicks.android.model.profile
 
 import com.flykpicks.android.api.UserFacingError
 import com.squareup.moshi.JsonClass
+import java.time.Instant
 
 /** [raw] is the path segment used by `/v1/users/me/mfa/{method}/disable`. */
 enum class MFAMethod(val raw: String, val displayName: String) {
@@ -78,38 +79,84 @@ data class TOTPRegenerateResponse(val secret: String, val qrCodeUri: String)
 @JsonClass(generateAdapter = true)
 data class BackupCodesRegenerateResponse(val backupCodes: List<String>, val viewOnce: Boolean)
 
+/**
+ * Why an MFA request was refused, by the backend's error code (its MFA-10 table). The server's
+ * message is the bare code ("invalid_code"), so each code a screen can hit gets wording here.
+ * iOS still branches on the statuses the backend used before that table, and shows the raw codes
+ * (ios-gaps.md G41).
+ */
 sealed class MFAError(detail: String) : Exception(detail), UserFacingError {
-    data object SmsVerificationNotFound : MFAError("sms_verification_not_found") {
-        override val userMessage get() = "This verification session has expired. Start over."
+    /** Enrolling: the code didn't match. The same code can be retyped. */
+    data object InvalidCode : MFAError("invalid_code") {
+        override val userMessage get() = "That code isn't right. Check it and try again."
     }
 
-    data object SmsResendRateLimited : MFAError("sms_resend_rate_limited") {
+    /**
+     * Enrolling: the code expired, was never issued, or this setup was already finished or
+     * replaced. Only starting over (a new code or QR code) can go on.
+     */
+    data object SetupExpired : MFAError("setup_expired") {
+        override val userMessage get() = "This code has expired. Start over to get a new one."
+    }
+
+    /** Enrolling: too many wrong codes. Only starting over can go on. */
+    data object SetupLocked : MFAError("verification_locked") {
+        override val userMessage get() = "Too many wrong codes. Start over to get a new one."
+    }
+
+    data object InvalidPhoneNumber : MFAError("invalid_phone_number") {
+        override val userMessage get() = "Check the phone number, including its country code (for example +1)."
+    }
+
+    data object UnsupportedPhoneNumber : MFAError("unsupported_phone_number") {
+        override val userMessage get() = "That number can't receive text messages. Use a mobile number."
+    }
+
+    data object SmsUnavailable : MFAError("sms_unavailable") {
+        override val userMessage get() = "Text messages are unavailable right now. Use an authenticator app instead."
+    }
+
+    /** Too many codes sent for now (the server's daily caps). */
+    data class SmsSendLimited(val until: Instant) : MFAError("sms_send_rate_limited") {
+        override val userMessage get() = "Too many codes have been sent. Try again later."
+    }
+
+    /** Resend used up for now; [until] is when the next one may go. */
+    data class SmsResendRateLimited(val until: Instant) : MFAError("sms_resend_rate_limited") {
         override val userMessage get() = "Resend limit reached. Try again in a few minutes."
     }
 
-    data object DisableWrongPassword : MFAError("disable_wrong_password") {
-        override val userMessage get() = "Password is incorrect."
-    }
-
-    data object DisableLastMethod : MFAError("disable_last_method") {
+    data object TOTPAlreadyEnabled : MFAError("totp_already_enabled") {
         override val userMessage
-            get() = "You must keep at least one MFA method enabled. Disable MFA by removing all " +
-                "methods — first enable a second method."
+            get() = "An authenticator app is already set up. To move it to a new app, use Regenerate under Security."
     }
 
-    data object DisableNotEnrolled : MFAError("disable_not_enrolled") {
-        override val userMessage get() = "This method is not enrolled."
-    }
-
-    data object TOTPNotEnrolled : MFAError("totp_not_enrolled") {
-        override val userMessage get() = "Authenticator is not enrolled."
-    }
-
-    data object TOTPRegenerateRateLimited : MFAError("totp_regenerate_rate_limited") {
+    /** [until] is when the next regeneration may be asked for. */
+    data class TOTPRegenerateRateLimited(val until: Instant) : MFAError("totp_regenerate_rate_limited") {
         override val userMessage get() = "Already regenerated recently. Try again in a few minutes."
     }
 
-    data object BackupCodesNoMFAEnabled : MFAError("backup_codes_no_mfa_enabled") {
-        override val userMessage get() = "Enable an MFA method first."
+    data object DisableWrongPassword : MFAError("invalid_password") {
+        override val userMessage get() = "Password is incorrect."
+    }
+
+    data object DisableLastMethod : MFAError("last_method_cannot_disable") {
+        override val userMessage
+            get() = "You must keep at least one MFA method enabled. Set up another method before turning this one off."
+    }
+
+    data object DisableNotEnrolled : MFAError("method_not_enabled") {
+        override val userMessage get() = "This method is not enrolled."
+    }
+
+    /** The account holds admin permissions, and email can't be its only factor. */
+    data object StrongerFactorRequired : MFAError("stronger_factor_required") {
+        override val userMessage
+            get() = "Your account needs an authenticator app or SMS alongside email. Set one up first."
+    }
+
+    /** A refusal this table doesn't name. */
+    data object Unexpected : MFAError("mfa_unexpected") {
+        override val userMessage get() = "Something went wrong. Please try again."
     }
 }

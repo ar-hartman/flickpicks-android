@@ -26,7 +26,7 @@ interface FeatureFlagApi {
     suspend fun fetchFlags(): FeatureFlagsDTO
 }
 
-/** Seller dashboard, collection insights and referral (iOS `ServiceLocator`). */
+/** Seller dashboard, collection insights and referral (iOS `ServiceLocator`). Only the dashboard is on the backend. */
 interface InsightsApi {
     @GET("v1/users/me/seller/dashboard")
     suspend fun sellerDashboard(): SellerDashboardDTO
@@ -52,10 +52,11 @@ data class ImpressionsRow(
     /** Stable across retries; the server dedupes on it. */
     val eventId: String,
     val source: String,
-    /** ISO-8601, second precision. */
+    /** When the row was seen. ISO-8601, second precision. */
     val clientTs: String,
-    /** At most 20 ids. */
+    /** The row's titles in display order. The server keeps the first 20 and counts them all. */
     val itemIds: List<String>,
+    /** 0-based index of the furthest title reached. */
     val scrollDepth: Int,
     val dwellMs: Int? = null,
 )

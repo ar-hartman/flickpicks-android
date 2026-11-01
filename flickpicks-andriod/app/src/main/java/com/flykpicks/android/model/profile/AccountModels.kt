@@ -5,6 +5,10 @@ import com.squareup.moshi.JsonClass
 
 // MARK: Notification preferences
 
+/**
+ * Backend EP-069/070. Nothing on the server can change [pushEnabled]: the PATCH takes one
+ * category's `push` and `email` and nothing else, so it stays as the account was created (true).
+ */
 @JsonClass(generateAdapter = true)
 data class NotificationPreferencesDTO(
     val pushEnabled: Boolean,
@@ -37,7 +41,10 @@ data class UpdateNotificationPreferenceRequest(
     val email: Boolean,
 )
 
-/** Categories iOS recognizes. The backend doesn't enumerate them yet (iOS DC-016). */
+/**
+ * Categories iOS recognizes, the backend's `NotificationCategory` enum exactly (iOS's open
+ * question DC-016); it refuses any other with 400.
+ */
 object NotificationCategory {
     const val ORDER_UPDATES = "ORDER_UPDATES"
     const val PRICE_DROPS = "PRICE_DROPS"
@@ -48,23 +55,38 @@ object NotificationCategory {
 
 // MARK: Seller
 
+/**
+ * Backend EP-075 (`SellerDashboardService`). [totalSales] is the seller's completed orders,
+ * [averageRating] 0 until rated, [revenue] the delivered and completed orders of
+ * [revenuePeriod] (`last_30_days`, the only period), [recentReviews] the latest five.
+ */
 @JsonClass(generateAdapter = true)
 data class SellerDashboardDTO(
     val totalSales: Int,
     val activeListings: Int,
     val averageRating: Double,
     val revenue: Double,
-    val revenuePeriod: String,
-    val recentReviews: List<SellerReviewDTO>,
-)
+    val revenuePeriod: String?,
+    val recentReviews: List<SellerReviewDTO> = emptyList(),
+) {
+    val revenueLabel: String get() = if (revenuePeriod == REVENUE_LAST_30_DAYS) "Revenue · 30 days" else "Revenue"
 
+    /** Ratings run 1–5, so 0 means none yet. */
+    val hasRating: Boolean get() = averageRating > 0
+
+    companion object {
+        const val REVENUE_LAST_30_DAYS = "last_30_days"
+    }
+}
+
+/** A review's [date] is a bare day (`2026-05-19`); a review may lack a name, comment or date. */
 @JsonClass(generateAdapter = true)
 data class SellerReviewDTO(
     val id: String,
-    val buyerName: String,
+    val buyerName: String?,
     val rating: Int,
-    val comment: String,
-    val date: String,
+    val comment: String?,
+    val date: String?,
 )
 
 /** Declared on iOS but no endpoint returns it yet. */
@@ -82,6 +104,7 @@ data class ListingDTO(
 
 // MARK: Collection insights
 
+/** iOS's endpoint, which the backend doesn't have; unused (Collection Insights is worked out from the library). */
 @JsonClass(generateAdapter = true)
 data class CollectionInsightsDTO(
     val totalValue: Double,
@@ -109,6 +132,7 @@ data class RareItemDTO(
 
 // MARK: Referral
 
+/** iOS's endpoint, which the backend doesn't have; unused. */
 @JsonClass(generateAdapter = true)
 data class ReferralDTO(
     val referralCode: String,

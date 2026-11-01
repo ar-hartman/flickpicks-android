@@ -57,10 +57,7 @@ fun RootNavigation(authViewModel: AuthViewModel, toastStore: ToastStore) {
         ) { nav ->
             libraryGraph(nav)
             searchGraph(nav)
-            profileGraph(
-                nav,
-                ShellPlaceholderActions(signOut = { authViewModel.logout() }, showToast = toastStore::show),
-            )
+            profileGraph(nav, onLogout = { authViewModel.logout() })
         }
     } else {
         AuthNavHost(authViewModel)

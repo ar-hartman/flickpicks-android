@@ -351,8 +351,12 @@ private fun SeasonRow(season: SeasonSummaryDTO, owned: Boolean, onClick: () -> U
 /** The year a season first aired, when the server knows it. */
 internal val SeasonSummaryDTO.airYear: String? get() = airDate?.take(4)?.ifEmpty { null }
 
-internal fun formatUsd(amount: Double, locale: Locale = Locale.getDefault()): String =
-    NumberFormat.getCurrencyInstance(locale).apply { currency = Currency.getInstance("USD") }.format(amount)
+/** [wholeDollars] for estimates, rounded as iOS shows them ("$2,340"). */
+internal fun formatUsd(amount: Double, locale: Locale = Locale.getDefault(), wholeDollars: Boolean = false): String =
+    NumberFormat.getCurrencyInstance(locale).apply {
+        currency = Currency.getInstance("USD")
+        if (wholeDollars) maximumFractionDigits = 0
+    }.format(amount)
 
 /** Where an appraisal came from, as shown beside it. Unknown sources are title-cased. */
 internal fun appraisalSourceLabel(source: String): String = when (source) {

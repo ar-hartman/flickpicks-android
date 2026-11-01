@@ -81,15 +81,24 @@ interface MediaApi {
         @Header(FlykSource.HEADER) source: String,
     ): MediaItem
 
-    /** 404 = UPC not in the catalog. Backend pending (iOS DEP-12). */
+    /** EP-029a. The raw scanner string; the server normalizes it. 404 = no title is mapped to it yet. */
     @Headers(FlykSource.HEADER + ": " + FlykSource.SEARCH_BARCODE)
     @GET("v1/search/barcode")
-    suspend fun barcode(@Query("upc") upc: String): MediaItem
+    suspend fun barcode(@Query("upc") upc: String): BarcodeLookupResponse
 
-    /** 422 `no_match` / 502 `upstream_error`. Backend pending (iOS DEP-12). */
+    /** EP-029b, after a 404 above. 422 `no_match` / 502 `upstream_error`. */
     @POST("v1/media/submissions")
     suspend fun submitTitle(@Body body: BarcodeSubmission): BarcodeSubmissionResponse
 }
+
+/**
+ * What a barcode resolves to. Since DEP-16 (2026-10-14) the title comes in an envelope, with how
+ * far the accounts that scanned the barcode agree on it (`status`, `votes`, `alternatives`, …);
+ * before, the body was the bare title. Only the title is read: the app has no voting yet (iOS
+ * has none either). `item` is null only in answers to a flag, which the app doesn't send.
+ */
+@JsonClass(generateAdapter = true)
+data class BarcodeLookupResponse(val item: MediaItem?)
 
 @JsonClass(generateAdapter = true)
 data class BarcodeSubmission(

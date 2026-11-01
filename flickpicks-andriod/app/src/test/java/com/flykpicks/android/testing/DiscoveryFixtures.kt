@@ -2,9 +2,11 @@ package com.flykpicks.android.testing
 
 import com.flykpicks.android.service.AssetService
 import com.flykpicks.android.service.GenreService
+import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.service.LibraryService
 import com.flykpicks.android.service.RecommendationsService
 import com.flykpicks.android.service.SearchService
+import com.flykpicks.android.service.TelemetryService
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.store.RecommendationSection
@@ -19,6 +21,7 @@ class TestStores(net: TestNetwork, scope: CoroutineScope) {
     val search = SearchStore(SearchService(net.api(), net.genres), genres)
     val recommendations = RecommendationsStore(RecommendationsService(net.api(), net.genres), genres, library, search, scope)
     val asset = AssetService(net.api(), net.genres)
+    val impressions = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, scope)
 }
 
 /** A film as search, the recommendation rows and `GET v1/media/{id}` return it. Genre ids resolve through [GENRES_JSON]. */

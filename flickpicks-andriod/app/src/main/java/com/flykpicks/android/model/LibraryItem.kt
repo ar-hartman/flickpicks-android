@@ -32,6 +32,13 @@ data class LibraryItemImpl(
 ) {
     /** Always true for movies, whose units carry no seasons. */
     fun ownsSeason(seasonNumber: Int): Boolean = ownedSeasons == null || seasonNumber in ownedSeasons
+
+    /** The server's `DEFAULT` source is a flat placeholder, not a valuation. */
+    val isAppraised: Boolean get() = appraisalSource != UNAPPRAISED_SOURCE
+
+    companion object {
+        const val UNAPPRAISED_SOURCE = "DEFAULT"
+    }
 }
 
 /** Flattens title → copies → units into one item per physical unit (blueprint Appendix A). */

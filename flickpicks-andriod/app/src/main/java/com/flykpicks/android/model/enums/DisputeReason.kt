@@ -1,5 +1,6 @@
 package com.flykpicks.android.model.enums
 
+/** The backend's enum names, sent and received (backend DEC-17, 2026-10-31). */
 enum class DisputeReason(val raw: String, val displayName: String) {
     NOT_AS_DESCRIBED("NOT_AS_DESCRIBED", "Item Not As Described"),
     DAMAGED("DAMAGED", "Item Damaged"),

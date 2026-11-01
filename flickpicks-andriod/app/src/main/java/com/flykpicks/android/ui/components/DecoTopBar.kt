@@ -29,10 +29,16 @@ import com.flykpicks.android.ui.theme.FlykType
 /**
  * Bar for pushed screens: back arrow and a centered title on cream, like the inline iOS
  * navigation bar the profile screens use. All titles are inline; iOS's large titles on a few
- * screens aren't reproduced (plan D22). Sets dark status bar icons.
+ * screens aren't reproduced (plan D22). Sets dark status bar icons. [action] goes at the trailing
+ * end, like an iOS toolbar button.
  */
 @Composable
-fun DecoTopBar(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun DecoTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+) {
     StatusBarIcons(light = false)
     Box(
         modifier
@@ -59,6 +65,7 @@ fun DecoTopBar(title: String, onBack: () -> Unit, modifier: Modifier = Modifier)
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (action != null) Box(Modifier.align(Alignment.CenterEnd)) { action() }
     }
 }
 

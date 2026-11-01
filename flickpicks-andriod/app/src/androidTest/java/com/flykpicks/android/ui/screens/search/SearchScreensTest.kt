@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.flykpicks.android.model.MediaItemImpl
@@ -34,6 +36,7 @@ import com.flykpicks.android.ui.components.AddToLibraryState
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -57,6 +60,10 @@ class SearchScreensTest {
 
     private var query by mutableStateOf("")
     private var searches = 0
+    private var scans = 0
+    private var covered by mutableStateOf(false)
+    private var searched by mutableStateOf(false)
+    private var inView: Map<String, RowSighting>? = null
     private var opened: Pair<String, String>? = null
     private var retried: RecommendationSection? = null
 
@@ -71,13 +78,16 @@ class SearchScreensTest {
                     query = query,
                     onQueryChange = { query = it },
                     onSearch = { searches++ },
-                    hasSearched = hasSearched,
+                    onScanBarcode = { scans++ },
+                    hasSearched = hasSearched || searched,
                     results = results,
                     recommendations = recommendations,
                     isRefreshing = false,
                     onRefresh = {},
                     onRetrySection = { retried = it },
                     onOpenTitle = { item, source -> opened = item.flyksId to source },
+                    rowsCovered = covered,
+                    onRowsInView = { inView = it },
                 )
             }
         }
@@ -103,6 +113,55 @@ class SearchScreensTest {
         assertEquals("peaks" to "recommendation.topRatedTV", opened)
     }
 
+    // MARK: Impressions
+
+    private val manyTitles = (0 until 12).map { title("t$it", "Title $it", "Drama") }
+
+    private fun showRowsWithTitles() {
+        showDiscover(
+            recommendations = RecommendationsState(
+                RecommendationSection.entries.associateWith { RecommendationSectionState() } +
+                    (RecommendationSection.INVENTORY_MOVIES to RecommendationSectionState(items = manyTitles)) +
+                    (RecommendationSection.TOP_RATED_TV to RecommendationSectionState(items = listOf(peaks))),
+            ),
+        )
+    }
+
+    @Test
+    fun theRowsOnScreenWithTitles_areReported_withTheFurthestPosterShown() {
+        showRowsWithTitles()
+
+        compose.waitUntil { inView?.isNotEmpty() == true }
+        // The first row is on screen; the top-rated TV row is near the bottom of the feed.
+        val first = checkNotNull(inView?.get("recommendation.inventoryMovies"))
+        assertEquals(manyTitles.map { it.flyksId }, first.itemIds)
+        assertTrue("some, not all, posters fit on screen: ${first.furthestIndex}", first.furthestIndex in 0 until 11)
+        assertNull(inView?.get("recommendation.topRatedTV"))
+        // A row with nothing in it isn't a row-view.
+        assertNull(inView?.get("recommendation.searchHistoryMovies"))
+
+        val before = first.furthestIndex
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and hasAnyDescendant(hasText("Title 0")))
+            .performScrollToIndex(11)
+        compose.waitUntil { (inView?.get("recommendation.inventoryMovies")?.furthestIndex ?: 0) > before }
+        assertEquals(11, inView?.get("recommendation.inventoryMovies")?.furthestIndex)
+    }
+
+    @Test
+    fun coveringTheRows_orLeavingThem_reportsNone() {
+        showRowsWithTitles()
+        compose.waitUntil { inView?.isNotEmpty() == true }
+
+        compose.runOnIdle { covered = true }
+        compose.waitUntil { inView?.isEmpty() == true }
+
+        compose.runOnIdle { covered = false }
+        compose.waitUntil { inView?.isNotEmpty() == true }
+        // Searching replaces the rows with results.
+        compose.runOnIdle { searched = true }
+        compose.waitUntil { inView?.isEmpty() == true }
+    }
+
     @Test
     fun typingAndSubmitting_searches_fromTheKeyboardOrTheArrow() {
         showDiscover()
@@ -113,6 +172,16 @@ class SearchScreensTest {
 
         assertEquals("heat", query)
         assertEquals(2, searches)
+    }
+
+    @Test
+    fun theBarcodeButton_opensTheScanner_besideTheField() {
+        showDiscover()
+
+        compose.onNodeWithContentDescription("Scan a barcode").assertIsDisplayed().performClick()
+
+        assertEquals(1, scans)
+        assertEquals(0, searches)
     }
 
     @Test
@@ -140,9 +209,10 @@ class SearchScreensTest {
         compose.setContent {
             FlykPicksTheme {
                 SearchContent(
-                    query = "zzz", onQueryChange = {}, onSearch = { searches++ }, hasSearched = true, results = results,
+                    query = "zzz", onQueryChange = {}, onSearch = { searches++ }, onScanBarcode = {}, hasSearched = true, results = results,
                     recommendations = RecommendationsState(), isRefreshing = false, onRefresh = {}, onRetrySection = {},
                     onOpenTitle = { _, _ -> },
+                    rowsCovered = false, onRowsInView = {},
                 )
             }
         }

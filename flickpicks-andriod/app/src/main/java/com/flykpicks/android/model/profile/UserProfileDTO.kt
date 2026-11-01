@@ -1,5 +1,6 @@
 package com.flykpicks.android.model.profile
 
+import com.flykpicks.android.api.UserFacingError
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
@@ -37,5 +38,23 @@ data class UpdateProfileRequest(
     val publicNameSource: PublicNameSource? = null,
 )
 
+/**
+ * The server answers `PUT /v1/users/me/avatar` with the whole profile; like iOS, only the new
+ * URL is read from it.
+ */
 @JsonClass(generateAdapter = true)
 data class AvatarUploadResponse(val avatarUrl: String)
+
+/** Why a profile edit was refused (`PATCH /v1/users/me`). */
+sealed class ProfileError(detail: String) : Exception(detail), UserFacingError {
+    /** 409 `display_name_taken`: someone else has it, compared ignoring case. */
+    data object DisplayNameTaken : ProfileError("display_name_taken") {
+        override val userMessage get() = "That display name is already taken."
+    }
+
+    /** 400 `display_name_invalid`. The server's message states its rules. */
+    data class InvalidDisplayName(val serverMessage: String?) : ProfileError("display_name_invalid") {
+        override val userMessage
+            get() = serverMessage ?: "Display names are 2–30 characters: letters, numbers, spaces, and . _ -"
+    }
+}

@@ -9,6 +9,7 @@ enum class MediaFormat(val raw: String, val displayName: String) {
     ;
 
     companion object {
-        fun fromRaw(raw: String?): MediaFormat? = entries.firstOrNull { it.raw == raw }
+        /** Ignores case, as the backend does on the way in. */
+        fun fromRaw(raw: String?): MediaFormat? = entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) }
     }
 }

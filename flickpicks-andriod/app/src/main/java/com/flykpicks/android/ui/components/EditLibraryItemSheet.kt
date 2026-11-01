@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -97,18 +98,18 @@ fun EditLibraryItemSheet(
     onCancel: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    LibraryItemSheet(isBusy = state.isBusy, onDismiss = onCancel) {
+    GroupedSheet(isBusy = state.isBusy, onDismiss = onCancel) {
         EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove)
     }
 }
 
 /**
- * The modal sheet the library's edit and add sheets sit in: full height, on the grouped gray.
- * It can't be dragged or tapped away while [isBusy].
+ * The modal sheet the library's edit and add sheets and the profile editor sit in: full height,
+ * on the grouped gray. It can't be dragged or tapped away while [isBusy].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryItemSheet(isBusy: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun GroupedSheet(isBusy: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val busy by rememberUpdatedState(isBusy)
     // One instance for the sheet's lifetime: the sheet state is keyed on it.
     val staysOpenWhileBusy = remember { { value: SheetValue -> value != SheetValue.Hidden || !busy } }
@@ -218,19 +219,53 @@ internal fun Modifier.sheetCard(shape: RoundedCornerShape = SheetCardShape): Mod
     .background(FlykColors.GroupedCard)
     .border(1.dp, FlykColors.Ink.copy(alpha = 0.10f), shape)
 
-/** "Cancel" on the left and the sheet's title centered (iOS inline navigation title). */
+/**
+ * [cancelLabel] on the left (none when [onCancel] is null), the sheet's title centered (iOS inline
+ * navigation title), and [action] (iOS's confirmation toolbar item) on the right. Like iOS, a
+ * title too long to center between the buttons moves aside, then shortens with an ellipsis.
+ */
 @Composable
-internal fun SheetTopBar(title: String, onCancel: () -> Unit, enabled: Boolean) {
-    Box(Modifier.fillMaxWidth()) {
-        TextButton(onClick = onCancel, enabled = enabled, modifier = Modifier.align(Alignment.CenterStart)) {
-            Text("Cancel", style = FlykType.Body, color = FlykColors.Brass.copy(alpha = if (enabled) 1f else 0.4f))
+internal fun SheetTopBar(
+    title: String,
+    onCancel: (() -> Unit)?,
+    enabled: Boolean,
+    cancelLabel: String = "Cancel",
+    action: (@Composable () -> Unit)? = null,
+) {
+    Layout(
+        content = {
+            Box {
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel, enabled = enabled) {
+                        Text(cancelLabel, style = FlykType.Body, color = FlykColors.Brass.copy(alpha = if (enabled) 1f else 0.4f))
+                    }
+                }
+            }
+            Text(
+                title,
+                modifier = Modifier.semantics { heading() },
+                style = FlykType.Headline,
+                color = FlykColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box { action?.invoke() }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val leading = measurables[0].measure(loose)
+        val trailing = measurables[2].measure(loose)
+        val width = constraints.maxWidth
+        val titleSpace = (width - leading.width - trailing.width).coerceAtLeast(0)
+        val title = measurables[1].measure(loose.copy(maxWidth = titleSpace))
+        val height = maxOf(leading.height, title.height, trailing.height)
+        layout(width, height) {
+            leading.place(0, (height - leading.height) / 2)
+            trailing.place(width - trailing.width, (height - trailing.height) / 2)
+            val centered = (width - title.width) / 2
+            title.place(centered.coerceIn(leading.width, leading.width + titleSpace - title.width), (height - title.height) / 2)
         }
-        Text(
-            title,
-            modifier = Modifier.align(Alignment.Center).semantics { heading() },
-            style = FlykType.Headline,
-            color = FlykColors.Ink,
-        )
     }
 }
 

@@ -27,7 +27,8 @@ data class SearchResults(
 
 /**
  * The last search's results (iOS `SearchStore`). The Discover screen drives it and clears it
- * when the user leaves the tab; detail screens look up the title they were opened for here.
+ * when the user leaves the tab; detail screens look up the title they were opened for here,
+ * which may also be the one a barcode scan found ([showScanned]).
  */
 @Singleton
 class SearchStore @Inject constructor(
@@ -49,8 +50,19 @@ class SearchStore @Inject constructor(
     // Guarded by `lock`.
     private val lock = Any()
     private var generation = 0
+    private var scanned: MediaItemImpl? = null
 
-    fun item(flyksId: String): MediaItemImpl? = _state.value.items.firstOrNull { it.flyksId == flyksId }
+    fun item(flyksId: String): MediaItemImpl? =
+        _state.value.items.firstOrNull { it.flyksId == flyksId }
+            ?: synchronized(lock) { scanned?.takeIf { it.flyksId == flyksId } }
+
+    /**
+     * Keeps [item], the title a barcode scan is opening, for its detail screen to find (iOS hands
+     * the title to the screen). Replaces the last one; [clear] forgets it.
+     */
+    fun showScanned(item: MediaItemImpl) {
+        synchronized(lock) { scanned = item }
+    }
 
     /**
      * Searches for [query], replacing the last results. Runs in the caller's scope, so it stops
@@ -78,10 +90,11 @@ class SearchStore @Inject constructor(
         if (answered) _completions.tryEmit(Unit)
     }
 
-    /** Forgets the results, and drops the answer to any search still in flight. */
+    /** Forgets the results and the scanned title, and drops the answer to any search still in flight. */
     fun clear() {
         synchronized(lock) {
             generation++
+            scanned = null
             _state.value = SearchResults(generation = generation)
         }
     }

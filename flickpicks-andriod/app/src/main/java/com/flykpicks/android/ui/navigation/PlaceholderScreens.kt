@@ -29,8 +29,8 @@ import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.textileBackground
 
-// Temporary stand-ins so every route can be reached before its real screen exists. Each
-// phase that builds a screen replaces its placeholder (IMPLEMENTATION_PLAN.md Phases 4–11).
+// Stand-ins for screens. Every route now has its real screen; `MainNavigationTest` drives the
+// shell through these instead, since the real screens need Hilt and a server.
 
 data class PlaceholderLink(
     val label: String,

@@ -28,7 +28,7 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface OrderApi {
-    /** [type] / [status] are `OrderType.raw` / `OrderStatus.raw`; null omits the filter. */
+    /** [type] is an `OrderType.raw` (`SALE` or `RENTAL`), [status] an `OrderStatus.raw`; null omits the filter. */
     @GET("v1/users/me/orders")
     suspend fun fetchOrders(
         @Query("page") page: Int,
@@ -44,6 +44,7 @@ interface OrderApi {
     @POST("v1/users/me/orders")
     suspend fun createOrder(@Body body: CreateOrderRequest): OrderDTO
 
+    /** Not on the backend (no rental routes); unused until it is. */
     @POST("v1/users/me/rentals/{id}/extend")
     suspend fun extendRental(@Path("id") id: String, @Body body: ExtendRentalRequest): OrderDTO
 }
@@ -69,6 +70,7 @@ interface PaymentApi {
 }
 
 interface DisputeApi {
+    /** [status] is a `DisputeStatus.raw`; null lists all. */
     @GET("v1/users/me/disputes")
     suspend fun fetchDisputes(
         @Query("page") page: Int,
@@ -80,7 +82,10 @@ interface DisputeApi {
     suspend fun fetchDisputeDetail(@Path("id") id: String): DisputeDetailDTO
 
     @POST("v1/disputes")
-    suspend fun fileDispute(@Body body: FileDisputeRequest): DisputeDTO
+    suspend fun fileDispute(@Body body: FileDisputeRequest): DisputeDetailDTO
+
+    // The backend has no message, accept or escalate routes (its spec: disputes "can be filed and
+    // viewed but never acted upon"). Unused until it does.
 
     @POST("v1/disputes/{id}/messages")
     suspend fun sendMessage(@Path("id") id: String, @Body body: SendDisputeMessageRequest): DisputeMessageDTO

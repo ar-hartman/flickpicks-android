@@ -18,9 +18,11 @@ val SansFamily: FontFamily = FontFamily.Default
  */
 object FlykType {
     val LargeTitle = TextStyle(fontFamily = SansFamily, fontSize = 34.sp, lineHeight = 41.sp)
+    val Title2 = TextStyle(fontFamily = SansFamily, fontSize = 22.sp)
     val Title3 = TextStyle(fontFamily = SansFamily, fontSize = 20.sp)
     val Headline = TextStyle(fontFamily = SansFamily, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     val Body = TextStyle(fontFamily = SansFamily, fontSize = 17.sp)
+    val Callout = TextStyle(fontFamily = SansFamily, fontSize = 16.sp)
     val Subheadline = TextStyle(fontFamily = SansFamily, fontSize = 15.sp)
     val Footnote = TextStyle(fontFamily = SansFamily, fontSize = 13.sp)
     val Caption = TextStyle(fontFamily = SansFamily, fontSize = 12.sp)
