@@ -21,24 +21,26 @@ class TestStores(net: TestNetwork, scope: CoroutineScope) {
     val search = SearchStore(SearchService(net.api(), net.genres), genres)
     val recommendations = RecommendationsStore(RecommendationsService(net.api(), net.genres), genres, library, search, scope)
     val asset = AssetService(net.api(), net.genres)
-    val impressions = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, scope)
+    val impressions = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, net.telemetry, scope)
 }
 
 /** A film as search, the recommendation rows and `GET v1/media/{id}` return it. Genre ids resolve through [GENRES_JSON]. */
-fun movieItemJson(flyksId: String, title: String, genreIds: String = "[18]") = """
+fun movieItemJson(flyksId: String, title: String, genreIds: String = "[18]", backdropUrl: String? = null) = """
 {
-  "id": "tmdb-$flyksId", "flyksId": "$flyksId", "title": "$title", "overview": "About $title.",
+  "flyksId": "$flyksId", "title": "$title", "overview": "About $title.",
   "media_type": "movie", "original_language": "en", "genre_ids": $genreIds, "popularity": 1.0,
-  "release_date": "1995-12-15", "vote_average": 7.0, "vote_count": 10, "posterUrl": null
+  "release_date": "1995-12-15", "vote_average": 7.0, "vote_count": 10, "posterUrl": null,
+  "backdropUrl": ${backdropUrl?.let { "\"$it\"" } ?: "null"}
 }
 """
 
 /** A series, as [movieItemJson]. */
-fun tvItemJson(flyksId: String, title: String, genreIds: String = "[9648]") = """
+fun tvItemJson(flyksId: String, title: String, genreIds: String = "[9648]", backdropUrl: String? = null) = """
 {
-  "id": "tmdb-$flyksId", "flyksId": "$flyksId", "name": "$title", "overview": "About $title.",
+  "flyksId": "$flyksId", "name": "$title", "overview": "About $title.",
   "media_type": "tv", "original_language": "en", "genre_ids": $genreIds, "popularity": 1.0,
-  "first_air_date": "1990-04-08", "vote_average": 8.0, "vote_count": 10, "posterUrl": null
+  "first_air_date": "1990-04-08", "vote_average": 8.0, "vote_count": 10, "posterUrl": null,
+  "backdropUrl": ${backdropUrl?.let { "\"$it\"" } ?: "null"}
 }
 """
 

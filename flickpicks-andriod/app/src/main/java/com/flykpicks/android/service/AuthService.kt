@@ -22,6 +22,7 @@ import com.flykpicks.android.store.TokenStore
 import com.flykpicks.android.util.DeviceIdProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -109,8 +110,19 @@ class AuthService @Inject constructor(
     /** No session is created. The response is identical whether or not the address exists. */
     suspend fun register(email: String, password: String): UserRegistrationResponseDTO =
         // 400 covers bad format, short password and rejected domains; the message is for display.
-        mapHttpErrors({ if (it.status == 400) AuthError.InvalidInput(it.serverMessage) else null }) {
-            api.register(UserRegistrationRequest(email.lowercase(Locale.ROOT), password))
+        // A domain that doesn't exist has its own code, so the form can show it on the email field.
+        mapHttpErrors({
+            when {
+                it.status != 400 -> null
+                it.serverCode == "email_domain_not_found" -> AuthError.EmailDomainNotFound(it.serverMessage)
+                else -> AuthError.InvalidInput(it.serverMessage)
+            }
+        }) {
+            api.register(
+                UserRegistrationRequest(email.lowercase(Locale.ROOT), password),
+                locale = Locale.getDefault().toLanguageTag(),
+                timezone = ZoneId.systemDefault().id,
+            )
         }
 
     /** The token comes from the verification link. Never log or forward it. */

@@ -6,16 +6,28 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flykpicks.android.api.endpoints.BarcodeSubmission
+import com.flykpicks.android.api.endpoints.EditionTagDTO
 import com.flykpicks.android.api.userFacingMessage
+import com.flykpicks.android.image.BackPhotoBarcodeReader
+import com.flykpicks.android.image.DiscPhoto
+import com.flykpicks.android.image.DiscPhotoEncoder
+import com.flykpicks.android.image.barcodesMatch
+import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.suggestedEditionTags
 import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.BarcodeServiceError
+import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.service.SubmissionPhotos
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.SearchStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -27,8 +39,8 @@ sealed interface BarcodeScanPhase {
     /** A barcode was read and is being looked up. The camera stays up behind a spinner. */
     data class Resolving(val upc: String) : BarcodeScanPhase
 
-    /** The barcode is a catalog title. */
-    data class Found(val item: MediaItemImpl) : BarcodeScanPhase
+    /** The barcode is a catalog title, released in [edition] (DEC-45). */
+    data class Found(val item: MediaItemImpl, val edition: EditionDTO? = null) : BarcodeScanPhase
 
     /** No title is mapped to the barcode (or the lookup failed): the user describes the disc. */
     data class Unknown(val upc: String) : BarcodeScanPhase
@@ -46,6 +58,26 @@ enum class SubmissionMediaType(val raw: String, val label: String) {
     TV("tv", "TV Show"),
 }
 
+/** The photos a submission carries (DEC-45), by their multipart part. */
+enum class DiscPhotoKind(val part: String, val title: String) {
+    FRONT("front", "Front"),
+    BACK("back", "Back"),
+
+    /** Only for more than one disc: the case open, with every disc in it. */
+    DISCS("discs", "Discs"),
+}
+
+/** What the back photo showed, read on the device before it's sent (CLI-29's optional check). */
+enum class BackPhotoCheck {
+    MATCH,
+
+    /** No barcode could be read: often glare or blur. */
+    NOT_FOUND,
+
+    /** A barcode was read, but not the one scanned. */
+    MISMATCH,
+}
+
 /** What the user has typed about a disc nobody has mapped yet (iOS `UnknownTitleFormView`'s fields). */
 data class UnknownTitleForm(
     val title: String = "",
@@ -55,10 +87,30 @@ data class UnknownTitleForm(
     /** Digits only; sent for a series alone. */
     val season: String = "",
     val format: MediaFormat = MediaFormat.BLURAY,
-    val edition: String = "",
-    val distributor: String = "",
+    /** As printed on the case. */
+    val editionName: String = "",
+    /** `EditionTag` names, in the order they were picked. */
+    val editionTags: Set<String> = emptySet(),
+    /**
+     * Tags the user has picked or cleared by hand. The edition name's suggestions leave these
+     * alone, so a tag the user removed doesn't come back as they keep typing.
+     */
+    val touchedTags: Set<String> = emptySet(),
+    val studioLabel: String = "",
+    /** Digits only; blank leaves it out. */
+    val discCount: String = "",
 ) {
-    val canSubmit: Boolean get() = title.isNotBlank()
+    /** Blank, or 1 to 999 (`invalid_disc_count`). */
+    val isDiscCountValid: Boolean get() = discCount.isEmpty() || discCount.toIntOrNull() in 1..MAX_DISC_COUNT
+
+    /** More than one disc needs a photo of them all (DEC-45). */
+    val needsDiscsPhoto: Boolean get() = (discCount.toIntOrNull() ?: 1) > 1
+
+    val canSubmit: Boolean get() = title.isNotBlank() && isDiscCountValid
+
+    /** The photos this form needs. */
+    val requiredPhotos: List<DiscPhotoKind>
+        get() = if (needsDiscsPhoto) DiscPhotoKind.entries else listOf(DiscPhotoKind.FRONT, DiscPhotoKind.BACK)
 
     fun submission(upc: String) = BarcodeSubmission(
         upc = upc,
@@ -67,15 +119,40 @@ data class UnknownTitleForm(
         year = year.toIntOrNull(),
         season = if (mediaType == SubmissionMediaType.TV) season.toIntOrNull() else null,
         format = format.raw,
-        edition = edition.trim().ifEmpty { null },
-        distributor = distributor.trim().ifEmpty { null },
+        editionName = editionName.collapsedSpaces().ifEmpty { null },
+        editionTags = editionTags.toList().ifEmpty { null },
+        studioLabel = studioLabel.collapsedSpaces().ifEmpty { null },
+        discCount = discCount.toIntOrNull(),
     )
+
+    /** [name] typed, and the tags it suggests (from [tags]) picked or cleared, except touched ones. */
+    fun withEditionName(name: String, tags: List<EditionTagDTO>): UnknownTitleForm {
+        val suggested = suggestedEditionTags(name, tags)
+        val untouched = tags.map { it.tag }.filterNot { it in touchedTags }
+        val kept = editionTags.filterTo(LinkedHashSet()) { it in touchedTags || it !in untouched }
+        val picked = kept + untouched.filter { it in suggested }
+        return copy(editionName = name, editionTags = picked)
+    }
+
+    fun withTagToggled(tag: String): UnknownTitleForm =
+        copy(
+            editionTags = if (tag in editionTags) editionTags - tag else editionTags + tag,
+            touchedTags = touchedTags + tag,
+        )
+
+    companion object {
+        const val MAX_DISC_COUNT = 999
+        const val MAX_EDITION_NAME = 120
+        const val MAX_STUDIO_LABEL = 100
+    }
 }
+
+private fun String.collapsedSpaces() = trim().replace(Regex("\\s+"), " ")
 
 /**
  * The barcode sheet over Discover (blueprint §14, iOS `BarcodeScanStore` and the form state
  * `BarcodeFlowView` keeps): scan, look the barcode up, and either show the title or take a
- * description of the disc for the server to match.
+ * description of the disc, with photos of its case (DEC-45), for the server to match.
  *
  * Scoped to the Discover screen; [open] and [close] start each scan afresh, as iOS makes a new
  * store each time it presents the sheet. A request still in flight when the user scans again or
@@ -86,6 +163,10 @@ data class UnknownTitleForm(
 @HiltViewModel
 class BarcodeScanViewModel @Inject constructor(
     private val service: BarcodeService,
+    private val editions: EditionService,
+    private val tagStore: EditionTagStore,
+    private val photoEncoder: DiscPhotoEncoder,
+    private val backPhotoReader: BackPhotoBarcodeReader,
     private val genreStore: GenreStore,
     private val searchStore: SearchStore,
 ) : ViewModel() {
@@ -104,12 +185,54 @@ class BarcodeScanViewModel @Inject constructor(
     var submissionError by mutableStateOf<String?>(null)
         private set
 
+    /** The edition tags the form offers (EP-093); empty until loaded, or if they couldn't be. */
+    var tags by mutableStateOf<List<EditionTagDTO>>(emptyList())
+        private set
+
+    /** Approved labels for what's typed in the label field (EP-092). */
+    var labelSuggestions by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /**
+     * Whether the form asks for photos. A barcode the lookup didn't find (404) needs them; one
+     * whose lookup failed may be on file already, so the photos are asked for only once the
+     * server says so (`photo_required`).
+     */
+    var photosRequired by mutableStateOf(false)
+        private set
+
+    var photos by mutableStateOf<Map<DiscPhotoKind, DiscPhoto>>(emptyMap())
+        private set
+
+    /** The photo being prepared, if any. */
+    var preparingPhoto by mutableStateOf<DiscPhotoKind?>(null)
+        private set
+
+    /** Why the last photo couldn't be used. */
+    var photoError by mutableStateOf<String?>(null)
+        private set
+
+    /** What the back photo showed; null until one is read, or if it couldn't be. */
+    var backPhotoCheck by mutableStateOf<BackPhotoCheck?>(null)
+        private set
+
+    /** The form can be sent: its fields are, and every photo it needs is there. */
+    val canSubmit: Boolean
+        get() = form.canSubmit && preparingPhoto == null &&
+            (!photosRequired || form.requiredPhotos.all { it in photos })
+
     private var upc: String? = null
     private var job: Job? = null
+    private var photoJob: Job? = null
+    private var photoGeneration = 0
+    private var labelJob: Job? = null
+    private var tagsJob: Job? = null
 
-    fun open() {
+    /** Starts a scan afresh, and loads the edition tags if they aren't yet (the returned job). */
+    fun open(): Job? {
         reset()
         isOpen = true
+        return loadTags()
     }
 
     fun close() {
@@ -132,7 +255,9 @@ class BarcodeScanViewModel @Inject constructor(
             phase = try {
                 // Titles get their genre names as they're mapped, so the table has to be there first.
                 genreStore.loadIfNeeded()
-                service.lookupBarcode(raw)?.let(BarcodeScanPhase::Found) ?: BarcodeScanPhase.Unknown(raw)
+                val release = service.lookupBarcode(raw)
+                if (release == null) photosRequired = true
+                release?.let { BarcodeScanPhase.Found(it.item, it.edition) } ?: BarcodeScanPhase.Unknown(raw)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -145,20 +270,111 @@ class BarcodeScanViewModel @Inject constructor(
         if (phase is BarcodeScanPhase.Unknown) form = change(form)
     }
 
+    /** The edition name, picking the tags it suggests (EP-093's keywords) for the user to confirm. */
+    fun setEditionName(name: String) = editForm { it.withEditionName(name.take(UnknownTitleForm.MAX_EDITION_NAME), tags) }
+
+    fun toggleTag(tag: String) = editForm { it.withTagToggled(tag) }
+
+    /** The label field, and suggestions for it after a pause in typing. Any text is accepted. */
+    fun setStudioLabel(text: String): Job? {
+        if (phase !is BarcodeScanPhase.Unknown) return null
+        form = form.copy(studioLabel = text.take(UnknownTitleForm.MAX_STUDIO_LABEL))
+        labelJob?.cancel()
+        val query = form.studioLabel.trim()
+        if (query.length < LABEL_QUERY_MIN) {
+            labelSuggestions = emptyList()
+            return null
+        }
+        return viewModelScope.launch {
+            delay(LABEL_DEBOUNCE_MILLIS)
+            labelSuggestions = try {
+                editions.labelSuggestions(query).filterNot { it.equals(query, ignoreCase = true) }.take(LABEL_SUGGESTIONS_SHOWN)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Suggestions are a convenience: the typed label is sent either way.
+                emptyList()
+            }
+        }.also { labelJob = it }
+    }
+
+    /** A suggested label tapped: it replaces what was typed. */
+    fun pickLabel(name: String) {
+        if (phase !is BarcodeScanPhase.Unknown) return
+        labelJob?.cancel()
+        labelSuggestions = emptyList()
+        form = form.copy(studioLabel = name)
+    }
+
+    /**
+     * A photo the user took or picked, at the content URI [photoUri], for [kind]. It's prepared
+     * for upload at once, so a photo that can't be read says so before the form is sent; the back
+     * one is also read for the scanned barcode.
+     */
+    fun attachPhoto(kind: DiscPhotoKind, photoUri: String): Job? {
+        if (phase !is BarcodeScanPhase.Unknown) return null
+        photoJob?.cancel()
+        photoError = null
+        preparingPhoto = kind
+        if (kind == DiscPhotoKind.BACK) backPhotoCheck = null
+        // A retake replaces a photo still being prepared; only the latest one clears the spinner.
+        val generation = ++photoGeneration
+        return viewModelScope.launch {
+            try {
+                val photo = photoEncoder.encode(photoUri)
+                photos = photos + (kind to photo)
+                if (kind == DiscPhotoKind.BACK) backPhotoCheck = checkBackPhoto(photo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                photoError = e.userFacingMessage
+            } finally {
+                if (generation == photoGeneration) preparingPhoto = null
+            }
+        }.also { photoJob = it }
+    }
+
+    fun removePhoto(kind: DiscPhotoKind) {
+        if (phase !is BarcodeScanPhase.Unknown) return
+        photos = photos - kind
+        if (kind == DiscPhotoKind.BACK) backPhotoCheck = null
+    }
+
+    /** The camera or picker couldn't be opened (no permission, no camera app). */
+    fun photoUnavailable(message: String) {
+        photoError = message
+    }
+
     /** "Find Title": the server matches the form to a title for the user to confirm. */
     fun submit(): Job? {
         val upc = upc ?: return null
-        if (phase !is BarcodeScanPhase.Unknown || !form.canSubmit) return null
+        if (phase !is BarcodeScanPhase.Unknown || !canSubmit) return null
         val submission = form.submission(upc)
+        val sent = if (photosRequired) {
+            SubmissionPhotos(
+                front = photos[DiscPhotoKind.FRONT],
+                back = photos[DiscPhotoKind.BACK],
+                discs = photos[DiscPhotoKind.DISCS].takeIf { form.needsDiscsPhoto },
+            )
+        } else {
+            SubmissionPhotos.NONE
+        }
         submissionError = null
+        photoError = null
         phase = BarcodeScanPhase.Submitting
         return start {
             phase = try {
                 genreStore.loadIfNeeded()
-                BarcodeScanPhase.Confirming(service.submitUnknownTitle(submission))
+                BarcodeScanPhase.Confirming(service.submitUnknownTitle(submission, sent))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                when (e) {
+                    // The lookup had failed, and the barcode isn't on file: now the photos are needed.
+                    BarcodeServiceError.PhotosRequired -> photosRequired = true
+                    is BarcodeServiceError.InvalidEdition -> if (e.code == "invalid_edition_tag") reloadTags()
+                    else -> Unit
+                }
                 submissionError = e.userFacingMessage
                 BarcodeScanPhase.Unknown(upc)
             }
@@ -188,14 +404,69 @@ class BarcodeScanViewModel @Inject constructor(
         return item
     }
 
+    /** Tag name → label, for showing an edition. */
+    val tagLabels: Map<String, String> get() = tags.associate { it.tag to it.label }
+
+    private suspend fun checkBackPhoto(photo: DiscPhoto): BackPhotoCheck? {
+        val scanned = upc ?: return null
+        val found = try {
+            backPhotoReader.read(photo)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return when {
+            found.isEmpty() -> BackPhotoCheck.NOT_FOUND
+            barcodesMatch(scanned, found) -> BackPhotoCheck.MATCH
+            else -> BackPhotoCheck.MISMATCH
+        }
+    }
+
+    private fun loadTags(): Job? {
+        if (tags.isNotEmpty()) return null
+        tagsJob?.cancel()
+        return viewModelScope.launch { tags = tagStore.tags() }.also { tagsJob = it }
+    }
+
+    /** The server refused a tag from the list: load it again and drop the tags it no longer has. */
+    private fun reloadTags() {
+        tagStore.invalidate()
+        tags = emptyList()
+        tagsJob = viewModelScope.launch {
+            val fresh = tagStore.tags()
+            tags = fresh
+            if (fresh.isNotEmpty()) {
+                val known = fresh.mapTo(HashSet()) { it.tag }
+                form = form.copy(editionTags = form.editionTags.filterTo(LinkedHashSet()) { it in known })
+            }
+        }
+    }
+
     private fun start(block: suspend CoroutineScope.() -> Unit): Job = viewModelScope.launch(block = block).also { job = it }
 
     private fun reset() {
         job?.cancel()
         job = null
+        photoJob?.cancel()
+        photoJob = null
+        labelJob?.cancel()
+        labelJob = null
         upc = null
         phase = BarcodeScanPhase.Scanning
         form = UnknownTitleForm()
         submissionError = null
+        labelSuggestions = emptyList()
+        photosRequired = false
+        photos = emptyMap()
+        preparingPhoto = null
+        photoError = null
+        backPhotoCheck = null
+    }
+
+    internal companion object {
+        const val LABEL_DEBOUNCE_MILLIS = 250L
+        const val LABEL_QUERY_MIN = 2
+        const val LABEL_SUGGESTIONS_SHOWN = 5
     }
 }

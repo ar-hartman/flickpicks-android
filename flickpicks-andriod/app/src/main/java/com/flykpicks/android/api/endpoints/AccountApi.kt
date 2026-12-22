@@ -1,6 +1,7 @@
 package com.flykpicks.android.api.endpoints
 
-import com.flykpicks.android.model.profile.CollectionInsightsDTO
+import com.flykpicks.android.api.TelemetryInterceptor
+import com.flykpicks.android.model.profile.CollectionInsightsResponse
 import com.flykpicks.android.model.profile.FeatureFlagsDTO
 import com.flykpicks.android.model.profile.NotificationPreferencesDTO
 import com.flykpicks.android.model.profile.ReferralDTO
@@ -9,6 +10,7 @@ import com.flykpicks.android.model.profile.UpdateNotificationPreferenceRequest
 import com.squareup.moshi.JsonClass
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 
@@ -26,22 +28,26 @@ interface FeatureFlagApi {
     suspend fun fetchFlags(): FeatureFlagsDTO
 }
 
-/** Seller dashboard, collection insights and referral (iOS `ServiceLocator`). Only the dashboard is on the backend. */
+/** Seller dashboard, collection insights and referral (iOS `ServiceLocator`). Referral isn't on the backend. */
 interface InsightsApi {
     @GET("v1/users/me/seller/dashboard")
     suspend fun sellerDashboard(): SellerDashboardDTO
 
+    /** EP-088 (PROD-02, CLI-38). */
     @GET("v1/users/me/collection/insights")
-    suspend fun collectionInsights(): CollectionInsightsDTO
+    suspend fun collectionInsights(): CollectionInsightsResponse
 
     @GET("v1/users/me/referral")
     suspend fun referral(): ReferralDTO
 }
 
 interface TelemetryApi {
-    /** 404 means the server-side flag is off; callers stop batching for the session. */
+    /**
+     * 404 means the server-side flag is off; callers stop batching for the session. [session] is
+     * the one the rows were seen in, which can be older than the current one (DEC-20).
+     */
     @POST("v1/telemetry/impressions")
-    suspend fun postImpressions(@Body body: ImpressionsPayload)
+    suspend fun postImpressions(@Header(TelemetryInterceptor.SESSION_HEADER) session: String, @Body body: ImpressionsPayload)
 }
 
 @JsonClass(generateAdapter = true)

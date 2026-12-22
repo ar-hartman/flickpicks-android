@@ -19,10 +19,11 @@ data class RowSighting(val itemIds: List<String>, val furthestIndex: Int)
  * backend `IOS_TELEMETRY_INTEGRATION.md` §5.1). A row's view starts when it comes on screen with
  * its titles and ends when it leaves, when its titles change (a refresh is a new view), or when
  * the feed stops showing: another screen, search results, the app in the background. Each ended
- * view goes to [record] with the furthest title reached and how long it was on screen.
+ * view goes to [record] with the furthest title reached and how long it was on screen. "On screen"
+ * means at least half shown, for the row and for each title in it (backend DEC-20).
  *
- * Unlike iOS, the background ends a view: iOS keeps it open, so a row left on screen overnight
- * reports a night of dwell when it's next scrolled away (ios-gaps.md G50).
+ * iOS used to keep a view open in the background, so a row left on screen overnight reported a
+ * night of dwell (ios-gaps.md G50); since DEC-20 it ends the view there too.
  *
  * Main thread only.
  */

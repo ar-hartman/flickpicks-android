@@ -6,7 +6,7 @@ import com.flykpicks.android.api.endpoints.ImpressionsRow
 import com.flykpicks.android.api.endpoints.InsightsApi
 import com.flykpicks.android.api.endpoints.NotificationsApi
 import com.flykpicks.android.api.endpoints.TelemetryApi
-import com.flykpicks.android.model.profile.CollectionInsightsDTO
+import com.flykpicks.android.model.profile.CollectionInsightsResponse
 import com.flykpicks.android.model.profile.NotificationPreferencesDTO
 import com.flykpicks.android.model.profile.ReferralDTO
 import com.flykpicks.android.model.profile.SellerDashboardDTO
@@ -34,8 +34,8 @@ class FeatureFlagService @Inject constructor(private val api: FeatureFlagApi) {
 class AccountInsightsService @Inject constructor(private val api: InsightsApi) {
     suspend fun fetchSellerDashboard(): SellerDashboardDTO = api.sellerDashboard()
 
-    /** Not on the backend; unused (Collection Insights is worked out from the library). */
-    suspend fun fetchCollectionInsights(): CollectionInsightsDTO = api.collectionInsights()
+    /** EP-088: the server's counts of the caller's library (CLI-38). */
+    suspend fun fetchCollectionInsights(): CollectionInsightsResponse = api.collectionInsights()
 
     /** Not on the backend; unused until it is. */
     suspend fun fetchReferralInfo(): ReferralDTO = api.referral()
@@ -43,6 +43,10 @@ class AccountInsightsService @Inject constructor(private val api: InsightsApi) {
 
 @Singleton
 class TelemetryService @Inject constructor(private val api: TelemetryApi) {
-    /** Throws `ApiError.Http(404)` when the server flag is off; the batcher must handle it. */
-    suspend fun postImpressions(rows: List<ImpressionsRow>) = api.postImpressions(ImpressionsPayload(rows))
+    /**
+     * Throws `ApiError.Http(404)` when the server flag is off; the batcher must handle it. [session]
+     * is the `X-Flyk-Session` the rows were seen in.
+     */
+    suspend fun postImpressions(session: String, rows: List<ImpressionsRow>) =
+        api.postImpressions(session, ImpressionsPayload(rows))
 }

@@ -10,6 +10,8 @@ object FlykSource {
     const val SEARCH_RESULTS = "search.results"
     const val SEARCH_BARCODE = "search.barcode"
     const val LIBRARY_DETAIL = "library.detail"
+    /** A title opened from Collection Insights: a theme's or franchise's missing title (CLI-38). */
+    const val COLLECTION_INSIGHTS = "insights.collection"
 
     const val POPULAR_MOVIES = "recommendation.popularMovies"
     const val TOP_RATED_MOVIES = "recommendation.topRatedMovies"

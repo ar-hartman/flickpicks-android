@@ -10,7 +10,10 @@ data class TestCopy(
     val appraisalSource: String = "DEFAULT",
 )
 
-/** An `InventoryTitleDTO`. Genre ids resolve through [GENRES_JSON]. */
+/**
+ * An `InventoryTitleDTO`, with every field the server sends since CLI-16 (2026-12-21), including
+ * ones the app doesn't read. Genre ids resolve through [GENRES_JSON].
+ */
 fun inventoryTitleJson(
     titleId: String,
     title: String,
@@ -21,19 +24,21 @@ fun inventoryTitleJson(
     val copiesJson = copies.joinToString(",") { copy ->
         """
         {
-          "format": "${copy.format}", "condition": "${copy.condition}", "appraisalValue": 12.5,
-          "appraisalSource": "${copy.appraisalSource}", "mediaReleaseId": null, "releaseEdition": null, "quantity": 1,
+          "format": "${copy.format}", "alsoIncludes": [], "missingFormats": [], "condition": "${copy.condition}",
+          "appraisalValue": 12.5, "appraisalSource": "${copy.appraisalSource}", "mediaReleaseId": null,
+          "addedVia": "MANUAL", "openDispute": null, "releaseEdition": null, "quantity": 1,
           "units": [{"mediaInventoryItemId": "${copy.id}", "ownedSeasons": ${copy.seasons ?: "null"},
-                     "dateAdded": "2026-02-01T00:00:00Z", "editionOverride": null}]
+                     "dateAdded": "2026-02-01T00:00:00Z", "editionOverride": null,
+                     "noLongerOwnedAt": null, "noLongerOwnedReason": null}]
         }
         """
     }
     return """
     {
-      "id": 1, "mediaItemId": "$titleId", "media_type": "${if (tv) "tv" else "movie"}", "overview": "About $title.",
-      "poster_path": null, "backdrop_path": null, "posterUrl": "/v1/media/poster?flyksId=$titleId",
-      "adult": false, "original_language": "en", "genre_ids": $genreIds,
-      "popularity": 1.0, "vote_average": 7.5, "vote_count": 10, "date_created": null, "date_refreshed": null,
+      "mediaItemId": "$titleId", "media_type": "${if (tv) "tv" else "movie"}", "overview": "About $title.",
+      "posterUrl": "https://cdn.example/posters/$titleId.jpg", "backdropUrl": null,
+      "original_language": "en", "genre_ids": $genreIds,
+      "popularity": 1.0, "vote_average": 7.5, "vote_count": 10,
       "copies": [$copiesJson],
       "title": ${if (tv) "null" else "\"$title\""}, "original_title": null,
       "release_date": ${if (tv) "null" else "\"1999-10-15\""}, "video": null,
@@ -47,8 +52,19 @@ fun inventoryTitleJson(
 fun libraryPageJson(vararg titles: String, page: Int = 1, totalPages: Int = 1): String =
     """{"items":[${titles.joinToString(",")}],"page":$page,"totalPages":$totalPages,"totalItems":${titles.size}}"""
 
-/** What every inventory mutation answers with: the whole library, unpaged. */
-fun libraryListJson(vararg titles: String): String = "[${titles.joinToString(",")}]"
+/**
+ * What every inventory mutation answers (DEC-40): the one title it changed, or null [title] once
+ * the change took the title's last copy.
+ */
+fun mutationJson(titleId: String, title: String?): String = """{"mediaItemId":"$titleId","title":${title ?: "null"}}"""
+
+/** [mutationJson] for Heat. */
+fun heatChangedJson(vararg copies: TestCopy = arrayOf(HEAT_DVD, HEAT_BLURAY)) =
+    mutationJson("heat", if (copies.isEmpty()) null else heatJson(*copies))
+
+/** [mutationJson] for Twin Peaks. */
+fun twinPeaksChangedJson(vararg copies: TestCopy = arrayOf(PEAKS_BLURAY)) =
+    mutationJson("peaks", if (copies.isEmpty()) null else twinPeaksJson(*copies))
 
 const val LIBRARY_PATH = "v1/users/inventory/media"
 const val LIBRARY_REMOVE_PATH = "v1/users/inventory/media/remove"

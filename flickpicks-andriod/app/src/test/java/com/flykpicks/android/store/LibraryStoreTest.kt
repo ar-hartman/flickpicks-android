@@ -17,12 +17,16 @@ import com.flykpicks.android.testing.LIBRARY_UPDATE_PATH
 import com.flykpicks.android.testing.PEAKS_BLURAY
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
+import com.flykpicks.android.testing.TestCopy
 import com.flykpicks.android.testing.errorJson
+import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.heatJson
+import com.flykpicks.android.testing.inventoryTitleJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryListJson
 import com.flykpicks.android.testing.libraryPageJson
+import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.status
+import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.twinPeaksJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +78,13 @@ class LibraryStoreTest {
     }
 
     private val LibraryStore.ids: List<String> get() = state.value.items.map { it.id }
+
+    private val heat = MediaItemImpl(
+        id = "heat", flyksId = "heat", title = "Heat", mediaType = MediaType.FILM, originalLanguage = "en",
+        genre = "Crime", popularity = 0.0, releaseDate = "1995-12-15", voteAverage = 0.0, voteCount = 0,
+        posterUrl = null, overview = "",
+    )
+    private val twinPeaks = heat.copy(id = "peaks", flyksId = "peaks", title = "Twin Peaks", mediaType = MediaType.TV)
 
     private fun failureOf(block: suspend () -> Unit): Throwable? = runBlocking { runCatching { block() }.exceptionOrNull() }
 
@@ -215,9 +226,9 @@ class LibraryStoreTest {
     // MARK: Removing
 
     @Test
-    fun removeItem_hidesTheCopyAtOnce_thenTakesTheServersList() {
+    fun removeItem_hidesTheCopyAtOnce_thenTakesTheServersTitle() {
         val store = loadedStore()
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson(HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
         val inFlight = routes.hold(LIBRARY_REMOVE_PATH)
 
         val removal = appScope.async { store.removeItem("heat-dvd") }
@@ -258,10 +269,10 @@ class LibraryStoreTest {
     // MARK: Editing
 
     @Test
-    fun updateItem_showsTheChangeAtOnce_thenTakesTheServersList() {
+    fun updateItem_showsTheChangeAtOnce_thenTakesTheServersTitle() {
         val store = loadedStore()
         val saved = HEAT_DVD.copy(format = "FOUR_K_ULTRA_HD", condition = "NEW")
-        routes.on(LIBRARY_UPDATE_PATH, json(libraryListJson(heatJson(saved, HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(saved, HEAT_BLURAY)))
         val inFlight = routes.hold(LIBRARY_UPDATE_PATH)
 
         val update = appScope.async { store.updateItem("heat-dvd", MediaFormat.UHD_4K, ItemCondition.NEW) }
@@ -287,17 +298,18 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun updateOwnedSeasons_sendsTheSeasons_andTakesTheServersList() {
+    fun updateOwnedSeasons_sendsTheSeasons_andTakesTheServersTitle() {
         val store = loadedStore()
         routes.on(
             LIBRARY_SEASONS_PATH,
-            json(libraryListJson(heatJson(), twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(1, 2, 3))))),
-            json(libraryListJson(heatJson(), twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(1, 2, 3))))),
+            json(twinPeaksChangedJson(PEAKS_BLURAY.copy(seasons = listOf(1, 2, 3)))),
+            json(twinPeaksChangedJson(PEAKS_BLURAY.copy(seasons = null))),
         )
 
         runBlocking { store.updateOwnedSeasons("peaks-bluray", listOf(1, 2, 3), selectAllSeasons = false) }
         assertTrue(store.state.value.isSeasonOwned(3, titleId = "peaks"))
         runBlocking { store.updateOwnedSeasons("peaks-bluray", ownedSeasons = null, selectAllSeasons = true) }
+        assertNull(store.state.value.item("peaks-bluray")?.ownedSeasons)
 
         assertEquals(
             listOf(
@@ -309,23 +321,77 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun addFromSearchItem_sendsTheTitle_andLoadsTheLibraryWithIt() {
+    fun addFromSearchItem_beforeTheLibraryHasLoaded_sendsTheTitle_andHoldsOnlyThatTitle() {
         val store = store()
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(heatJson(HEAT_DVD)), 201))
-        val heat = MediaItemImpl(
-            id = "heat", flyksId = "heat", title = "Heat", mediaType = MediaType.FILM, originalLanguage = "en",
-            genre = "Crime", popularity = 0.0, releaseDate = "1995-12-15", voteAverage = 0.0, voteCount = 0,
-            posterUrl = null, overview = "",
-        )
-
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson(HEAT_DVD), 201))
         runBlocking { store.addFromSearchItem(heat, MediaFormat.DVD, ItemCondition.GOOD) }
 
         assertEquals(listOf("heat-dvd"), store.ids)
-        assertTrue("a mutation's answer is the whole library", store.state.value.hasLoaded)
+        assertFalse("a mutation's answer is one title, not the library", store.state.value.hasLoaded)
         assertEquals(
             """{"mediaItemFlyksID":"heat","format":"DVD","condition":"GOOD","selectAllSeasons":true}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
+    }
+
+    // MARK: Applying one title (DEC-40)
+
+    private val arrivalDvd = TestCopy("arrival-dvd")
+
+    private fun arrivalJson(vararg copies: TestCopy = arrayOf(arrivalDvd)) =
+        inventoryTitleJson("arrival", "Arrival", *copies, genreIds = "[35]")
+
+    @Test
+    fun aChange_replacesOnlyItsTitlesCopies_whereTheTitleWas() {
+        val store = store()
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson(), arrivalJson())))
+        runBlocking { store.load() }
+        val heatBefore = store.state.value.items(forTitleId = "heat")
+        val peaksDvd = TestCopy("peaks-dvd", format = "DVD", seasons = listOf(3))
+        routes.on(LIBRARY_ADD_PATH, json(twinPeaksChangedJson(PEAKS_BLURAY, peaksDvd)))
+
+        runBlocking { store.addFromSearchItem(twinPeaks, MediaFormat.DVD, ItemCondition.GOOD, listOf(3), selectAllSeasons = false) }
+
+        assertEquals(listOf("heat-dvd", "heat-bluray", "peaks-bluray", "peaks-dvd", "arrival-dvd"), store.ids)
+        assertEquals("the other titles are the ones the load brought", heatBefore, store.state.value.items(forTitleId = "heat"))
+        assertTrue(store.state.value.isSeasonOwned(3, titleId = "peaks"))
+    }
+
+    @Test
+    fun removingATitlesLastCopy_dropsTheTitle_andNothingElse() {
+        val store = loadedStore()
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("peaks", title = null)))
+
+        runBlocking { store.removeItem("peaks-bluray") }
+
+        assertEquals(listOf("heat-dvd", "heat-bluray"), store.ids)
+        assertTrue(store.state.value.items(forTitleId = "peaks").isEmpty())
+    }
+
+    @Test
+    fun addingATitleTheLibraryDoesNotHave_putsItLast() {
+        val store = loadedStore()
+        routes.on(LIBRARY_ADD_PATH, json(mutationJson("arrival", arrivalJson()), 201))
+        val arrival = heat.copy(id = "arrival", flyksId = "arrival", title = "Arrival")
+
+        runBlocking { store.addFromSearchItem(arrival, MediaFormat.DVD, ItemCondition.GOOD) }
+
+        assertEquals(listOf("heat-dvd", "heat-bluray", "peaks-bluray", "arrival-dvd"), store.ids)
+        assertEquals("genres resolve as on a load", "Comedy", store.state.value.item("arrival-dvd")?.genre)
+    }
+
+    @Test
+    fun aMutationAnswer_withoutTheSixFieldsCli16Removed_decodes() {
+        // inventoryTitleJson already leaves them out; this pins it against the field list.
+        listOf("\"id\"", "poster_path", "backdrop_path", "\"adult\"", "date_created", "date_refreshed").forEach {
+            assertFalse("$it is no longer sent", heatJson().contains(it))
+        }
+        val store = loadedStore()
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(HEAT_DVD.copy(condition = "NEW"), HEAT_BLURAY)))
+
+        runBlocking { store.updateItem("heat-dvd", MediaFormat.DVD, ItemCondition.NEW) }
+
+        assertEquals(ItemCondition.NEW, store.state.value.item("heat-dvd")?.condition)
     }
 
     // MARK: Staying consistent
@@ -336,7 +402,7 @@ class LibraryStoreTest {
         // The reload reads the library before the removal reaches the server, and lands after it.
         routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson())))
         val staleRead = routes.hold(LIBRARY_PATH)
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson(HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
 
         val reload = appScope.async { store.load() }
         runBlocking { store.removeItem("heat-dvd") }
@@ -345,6 +411,36 @@ class LibraryStoreTest {
 
         assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
         assertFalse(store.state.value.isLoading)
+    }
+
+    @Test
+    fun aLoadThatAChangeOvertook_isStillKept_withTheChangeOnTop() {
+        val store = loadedStore()
+        // Another device added Arrival; the reload brings it, but read Heat before the removal.
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson(), arrivalJson())))
+        val staleRead = routes.hold(LIBRARY_PATH)
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
+
+        val reload = appScope.async { store.load() }
+        routes.awaitRequests(LIBRARY_PATH, 1)
+        runBlocking { store.removeItem("heat-dvd") }
+        staleRead.countDown()
+        runBlocking { reload.await() }
+
+        assertEquals(listOf("heat-bluray", "peaks-bluray", "arrival-dvd"), store.ids)
+    }
+
+    @Test
+    fun aChangeBeforeAnyLoad_isKeptByTheLoadThatFollows() {
+        val store = store()
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson(HEAT_DVD), 201))
+        runBlocking { store.addFromSearchItem(heat, MediaFormat.DVD, ItemCondition.GOOD) }
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(HEAT_DVD), twinPeaksJson())))
+
+        runBlocking { store.load() }
+
+        assertEquals(listOf("heat-dvd", "peaks-bluray"), store.ids)
+        assertTrue(store.state.value.hasLoaded)
     }
 
     @Test
@@ -369,10 +465,9 @@ class LibraryStoreTest {
         val store = loadedStore()
         val changes = AtomicInteger()
         appScope.launch { store.changes.collect { changes.incrementAndGet() } }
-        val everything = json(libraryListJson(heatJson(), twinPeaksJson()))
-        routes.on(LIBRARY_UPDATE_PATH, everything, status(500))
-        routes.on(LIBRARY_REMOVE_PATH, everything, status(500))
-        routes.on(LIBRARY_SEASONS_PATH, everything)
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson()), status(500))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson()), status(500))
+        routes.on(LIBRARY_SEASONS_PATH, json(twinPeaksChangedJson()))
 
         runBlocking {
             store.updateItem("heat-dvd", MediaFormat.VHS, ItemCondition.GOOD)
@@ -402,7 +497,7 @@ class LibraryStoreTest {
         val store = loadedStore()
         val changes = AtomicInteger()
         appScope.launch { store.changes.collect { changes.incrementAndGet() } }
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson(HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
         val inFlight = routes.hold(LIBRARY_REMOVE_PATH)
 
         val removal = appScope.async { store.removeItem("heat-dvd") }

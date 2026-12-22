@@ -23,7 +23,9 @@ import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.inventoryTitleJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryListJson
+import com.flykpicks.android.testing.heatChangedJson
+import com.flykpicks.android.testing.twinPeaksChangedJson
+import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.libraryPageJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.twinPeaksJson
@@ -162,7 +164,7 @@ class LibraryItemDetailViewModelTest {
         loadLibrary()
         val vm = viewModel("heat")
         val saved = HEAT_DVD.copy(format = "BLURAY", condition = "VERY_GOOD")
-        routes.on(LIBRARY_UPDATE_PATH, json(libraryListJson(heatJson(saved, HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(saved, HEAT_BLURAY)))
 
         vm.startEditing(copy("heat-dvd"))
         val sheet = vm.edit!!.sheet
@@ -221,7 +223,7 @@ class LibraryItemDetailViewModelTest {
     fun removingTheEditedCopy_toasts_closesTheSheet_andLeavesTheOtherCopies() {
         loadLibrary()
         val vm = viewModel("heat")
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson(HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
 
         vm.startEditing(copy("heat-dvd"))
         vm.removeEdited().await()
@@ -280,7 +282,7 @@ class LibraryItemDetailViewModelTest {
 
     // MARK: Changing a copy's seasons
 
-    private val peaksWithSeasons123 = json(libraryListJson(heatJson(), twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(1, 2, 3)))))
+    private val peaksWithSeasons123 = json(twinPeaksChangedJson(PEAKS_BLURAY.copy(seasons = listOf(1, 2, 3))))
 
     @Test
     fun addSeason_sendsTheCopysSeasonsWithTheNewOne_inOrder() {
@@ -314,7 +316,7 @@ class LibraryItemDetailViewModelTest {
     fun removeSeason_sendsWhatIsLeft() {
         loadLibrary()
         val vm = peaks()
-        routes.on(LIBRARY_SEASONS_PATH, json(libraryListJson(heatJson(), twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(2))))))
+        routes.on(LIBRARY_SEASONS_PATH, json(twinPeaksChangedJson(PEAKS_BLURAY.copy(seasons = listOf(2)))))
 
         vm.removeSeason(copy("peaks-bluray"), 1).await()
 
@@ -330,7 +332,7 @@ class LibraryItemDetailViewModelTest {
     fun removingACopysLastSeason_asksFirst_thenRemovesTheCopy_andClosesTheSeasonScreen() {
         loadLibrary(heatJson(), twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(2))))
         val vm = peaks()
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("peaks", title = null)))
 
         vm.removeSeason(copy("peaks-bluray"), 2).await()
         assertEquals("peaks-bluray", vm.pendingCopyRemoval)

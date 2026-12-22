@@ -33,6 +33,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Lets the camera app write a disc submission's photos into this app's cache (CLI-29). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.discphotos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/disc_photo_paths" />
+        </provider>
+
         <!-- Has Google Play services install the backported photo picker (avatar uploads) on
              Android 11-12 devices that lack it; without it the picker falls back to the
              document browser. -->

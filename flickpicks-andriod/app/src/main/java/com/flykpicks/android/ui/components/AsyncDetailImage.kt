@@ -31,50 +31,33 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
-import coil3.network.NetworkHeaders
-import coil3.network.httpHeaders
-import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import com.flykpicks.android.AppConfig
-import com.flykpicks.android.api.endpoints.FlykSource
-import com.flykpicks.android.image.detailImageBackfillRetries
-import com.flykpicks.android.image.detailImageRequestUrl
+import com.flykpicks.android.image.catalogImageRetries
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
 
 /**
  * A title's wide backdrop, cropped to fill the space [modifier] gives it (iOS `AsyncDetailImage`).
- * While it loads, an ink gradient with a spinner; when there is none, the gradient with
- * "No backdrop available". An image the server is still generating is retried per
- * [com.flykpicks.android.image.PosterNetworkClient].
- *
- * The backend counts this request as a view of the title's detail screen, attributed to [source].
- * So it is kept out of the disk cache: like iOS, each app run asks the server once per title.
+ * Loads [backdropUrl], the absolute CDN URL on the title's catalog item or library row, with no
+ * token, as a poster loads (CLI-24). While it loads, an ink gradient with a spinner; when there is
+ * none, or it fails, the gradient with "No backdrop available". A backdrop not on the CDN yet
+ * (403) is retried per [com.flykpicks.android.image.CatalogImageNetworkClient], and after that
+ * the next time the screen appears.
  */
 @Composable
-fun AsyncDetailImage(
-    flyksId: String,
-    modifier: Modifier = Modifier,
-    source: String = FlykSource.LIBRARY_DETAIL,
-) {
+fun AsyncDetailImage(backdropUrl: String?, modifier: Modifier = Modifier) {
+    val url = backdropUrl?.takeIf { it.isNotBlank() }
     Box(modifier.clipToBounds()) {
-        if (LocalInspectionMode.current) {
+        if (url == null || LocalInspectionMode.current) {
             DetailImagePlaceholder(loading = false, Modifier.matchParentSize())
         } else {
-            var state by remember(flyksId) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+            var state by remember(url) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
             val context = LocalPlatformContext.current
-            val request = remember(flyksId, source) {
+            val request = remember(url) {
                 ImageRequest.Builder(context)
-                    .data(detailImageRequestUrl(flyksId, AppConfig.apiBaseHttpUrl))
-                    .httpHeaders(
-                        NetworkHeaders.Builder()
-                            .set("Accept", "application/octet-stream")
-                            .set(FlykSource.HEADER, source)
-                            .build(),
-                    )
-                    .diskCachePolicy(CachePolicy.DISABLED)
-                    .detailImageBackfillRetries()
+                    .data(url)
+                    .catalogImageRetries()
                     .build()
             }
             if (state !is AsyncImagePainter.State.Success) {
@@ -93,12 +76,12 @@ fun AsyncDetailImage(
 
 /**
  * The 220dp backdrop at the top of a title's detail screen, darkening toward its lower edge
- * (the iOS detail views' `heroBanner`). [source] is passed to [AsyncDetailImage].
+ * (the iOS detail views' `heroBanner`). [backdropUrl] is passed to [AsyncDetailImage].
  */
 @Composable
-fun DetailHeroBanner(flyksId: String, modifier: Modifier = Modifier, source: String = FlykSource.LIBRARY_DETAIL) {
+fun DetailHeroBanner(backdropUrl: String?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(220.dp)) {
-        AsyncDetailImage(flyksId, Modifier.matchParentSize(), source)
+        AsyncDetailImage(backdropUrl, Modifier.matchParentSize())
         Box(
             Modifier
                 .align(Alignment.BottomCenter)

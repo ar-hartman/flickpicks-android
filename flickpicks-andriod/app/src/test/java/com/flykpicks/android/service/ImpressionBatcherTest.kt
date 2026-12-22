@@ -2,6 +2,7 @@ package com.flykpicks.android.service
 
 import com.flykpicks.android.BuildConfig
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.api.endpoints.ImpressionsPayload
 import com.flykpicks.android.api.endpoints.ImpressionsRow
 import com.flykpicks.android.api.endpoints.TelemetryApi
@@ -9,6 +10,7 @@ import com.flykpicks.android.store.TokenStore
 import com.flykpicks.android.testing.FIXED_NOW
 import com.flykpicks.android.testing.InMemorySecureStore
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.TestClock
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.status
@@ -35,13 +37,15 @@ private const val IMPRESSIONS_PATH = "v1/telemetry/impressions"
 @OptIn(ExperimentalCoroutinesApi::class)
 class ImpressionBatcherTest {
 
-    /** Records each batch; [outcomes] scripts the answers in order (null = 202). */
+    /** Records each batch and its session; [outcomes] scripts the answers in order (null = 202). */
     private class FakeTelemetryApi : TelemetryApi {
         val batches = mutableListOf<List<ImpressionsRow>>()
+        val sessions = mutableListOf<String>()
         val outcomes = ArrayDeque<Throwable?>()
 
-        override suspend fun postImpressions(body: ImpressionsPayload) {
+        override suspend fun postImpressions(session: String, body: ImpressionsPayload) {
             batches += body.rows
+            sessions += session
             outcomes.removeFirstOrNull()?.let { throw it }
         }
     }
@@ -49,7 +53,8 @@ class ImpressionBatcherTest {
     private val api = FakeTelemetryApi()
     private val scope = TestScope()
     private val tokens = TokenStore(InMemorySecureStore()).apply { save("access", "refresh", "user-1") }
-    private val batcher = ImpressionBatcher(TelemetryService(api), tokens, scope)
+    private val telemetry = TelemetrySession(TestClock())
+    private val batcher = ImpressionBatcher(TelemetryService(api), tokens, telemetry, scope)
 
     private fun row(n: Int) = RowImpression(
         eventId = "E$n",
@@ -232,7 +237,7 @@ class ImpressionBatcherTest {
         val held = CompletableDeferred<Unit>()
         val slowApi = object : TelemetryApi {
             val batches = mutableListOf<List<String>>()
-            override suspend fun postImpressions(body: ImpressionsPayload) {
+            override suspend fun postImpressions(session: String, body: ImpressionsPayload) {
                 batches += body.rows.map { it.eventId }
                 if (batches.size == 1) {
                     held.await()
@@ -240,7 +245,7 @@ class ImpressionBatcherTest {
                 }
             }
         }
-        val batcher = ImpressionBatcher(TelemetryService(slowApi), tokens, scope)
+        val batcher = ImpressionBatcher(TelemetryService(slowApi), tokens, telemetry, scope)
         batcher.record(row(1))
         batcher.flush()
         scope.runCurrent()
@@ -255,6 +260,39 @@ class ImpressionBatcherTest {
         assertEquals(listOf("E2"), slowApi.batches[1])
     }
 
+    // MARK: Which session
+
+    @Test
+    fun rowsSeenBeforeANewVisit_areSentUnderTheirOwnSession_thenTheNewRows() {
+        api.outcomes += offline
+        batcher.record(row(1))
+        flush()
+        val firstVisit = telemetry.sessionId
+
+        telemetry.reset()
+        batcher.record(row(2))
+        flush()
+
+        assertEquals(listOf(firstVisit, firstVisit, telemetry.sessionId), api.sessions)
+        assertEquals(listOf("E1"), sentIds(1))
+        assertEquals(listOf("E2"), sentIds(2))
+    }
+
+    @Test
+    fun whenOneSessionsBatchFails_onlyItsRowsAreKept() {
+        api.outcomes += listOf(offline, offline, offline)
+        batcher.record(row(1))
+        flush()
+        telemetry.reset()
+        batcher.record(row(2))
+
+        // E1's retry fails again and is dropped; E2's first try fails and is kept.
+        flush()
+        flush()
+
+        assertEquals(listOf(listOf("E1"), listOf("E1"), listOf("E2"), listOf("E2")), api.batches.map { b -> b.map { it.eventId } })
+    }
+
     // MARK: On the wire
 
     @Test
@@ -264,7 +302,7 @@ class ImpressionBatcherTest {
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val net = TestNetwork(server).apply { signIn() }
-            val batcher = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, appScope)
+            val batcher = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, net.telemetry, appScope)
             routes.on(IMPRESSIONS_PATH, status(202), errorJson(404, "not_found", "Telemetry impressions endpoint is not enabled"))
 
             batcher.record(row(1).copy(itemIds = listOf("m1", "m2"), scrollDepth = 3))
@@ -288,6 +326,28 @@ class ImpressionBatcherTest {
             batcher.record(row(3))
             runBlocking { batcher.flush().join() }
             assertEquals(2, routes.requestsTo(IMPRESSIONS_PATH).size)
+        } finally {
+            appScope.cancel()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aRowFromAnEarlierSession_goesOutWithThatSessionsHeader() {
+        val routes = Routes()
+        val server = MockWebServer().apply { dispatcher = routes; start() }
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val net = TestNetwork(server).apply { signIn() }
+            val batcher = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, net.telemetry, appScope)
+            routes.on(IMPRESSIONS_PATH, status(202))
+            val earlier = net.telemetry.sessionId
+
+            batcher.record(row(1))
+            net.telemetry.reset()
+            runBlocking { batcher.flush().join() }
+
+            assertEquals(earlier, routes.requestsTo(IMPRESSIONS_PATH).single().headers["X-Flyk-Session"])
         } finally {
             appScope.cancel()
             server.close()

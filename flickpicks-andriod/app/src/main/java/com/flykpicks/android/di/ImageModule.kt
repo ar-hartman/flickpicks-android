@@ -8,7 +8,7 @@ import com.flykpicks.android.AppConfig
 import com.flykpicks.android.api.ApiClient
 import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.api.TokenAuthenticator
-import com.flykpicks.android.image.PosterNetworkClient
+import com.flykpicks.android.image.CatalogImageNetworkClient
 import com.flykpicks.android.store.TokenStore
 import dagger.Lazy
 import dagger.Module
@@ -49,7 +49,7 @@ object ImageModule {
         .components {
             // Registered components run before Coil's service-loaded OkHttp fetcher, so every
             // http(s) image goes through this client.
-            add(NetworkFetcher.Factory(networkClient = { PosterNetworkClient(client.get().asNetworkClient()) }))
+            add(NetworkFetcher.Factory(networkClient = { CatalogImageNetworkClient(client.get().asNetworkClient()) }))
         }
         .build()
 }

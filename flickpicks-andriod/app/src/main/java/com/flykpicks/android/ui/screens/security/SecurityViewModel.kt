@@ -199,8 +199,13 @@ class SecurityViewModel @Inject constructor(
         regeneratedTOTP = sheet.copy(isVerifying = true, errorMessage = null)
         try {
             val codes = security.verifyTOTP(sheet.code).backupCodes
+            val hadSavedCodes = (status.mfa?.backupCodesRemaining ?: 0) > 0
             regeneratedTOTP = null
-            backupCodes = BackupCodesDisplay(codes, SHOWN_ONCE, confirmationToast = "Authenticator app updated")
+            backupCodes = BackupCodesDisplay(
+                codes,
+                if (hadSavedCodes) "$SHOWN_ONCE $SAVED_CODES_VOIDED" else SHOWN_ONCE,
+                confirmationToast = "Authenticator app updated",
+            )
             reloadStatus()
         } catch (e: CancellationException) {
             throw e
@@ -292,6 +297,13 @@ class SecurityViewModel @Inject constructor(
 
     companion object {
         const val SHOWN_ONCE = "These will only be shown once. Save them somewhere safe."
+
+        /**
+         * Added when a new set replaced unused codes as a side effect (CLI-02). Confirming any
+         * method, a replaced authenticator included, issues a new set and voids the old one
+         * (checked on a local server 2026-12-22). "Regenerate" says so before it runs.
+         */
+        const val SAVED_CODES_VOIDED = "The backup codes you saved before no longer work."
     }
 }
 

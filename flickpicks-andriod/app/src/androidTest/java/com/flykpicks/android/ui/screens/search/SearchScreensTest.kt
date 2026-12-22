@@ -279,7 +279,7 @@ class SearchScreensTest {
         var inLibrary by mutableStateOf(false)
         compose.setContent {
             FlykPicksTheme {
-                SearchItemDetailContent(heat, "search.results", inLibrary, loadError = null, onBack = {}, onRetry = {}, onAdd = { adds++ })
+                SearchItemDetailContent(heat, inLibrary, loadError = null, onBack = {}, onRetry = {}, onAdd = { adds++ })
             }
         }
 
@@ -299,7 +299,7 @@ class SearchScreensTest {
         var retries = 0
         compose.setContent {
             FlykPicksTheme {
-                SearchItemDetailContent(null, "search.results", false, loadError = "No media item found.", onBack = {}, onRetry = { retries++ }, onAdd = {})
+                SearchItemDetailContent(null, false, loadError = "No media item found.", onBack = {}, onRetry = { retries++ }, onAdd = {})
             }
         }
 
@@ -318,7 +318,7 @@ class SearchScreensTest {
         compose.setContent {
             FlykPicksTheme {
                 AddToLibraryContent(
-                    title = "Twin Peaks", posterUrl = null, flyksId = null, state = sheet, seasons = seasons,
+                    title = "Twin Peaks", posterUrl = null, state = sheet, seasons = seasons,
                     seasonsLoading = false, onEdit = { sheet = it(sheet) }, onSave = onSave, onCancel = {},
                 )
             }

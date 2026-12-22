@@ -70,9 +70,8 @@ object ApiClient {
 
     /**
      * Client for image loading (Coil). The bearer token and the telemetry headers go only to
-     * [apiBaseUrl]'s origin, since a `posterUrl` may point at a CDN; a 401 there refreshes like
-     * any API call. Posters carry no telemetry headers, as on iOS. The detail image does: the
-     * backend counts it as a detail view.
+     * [apiBaseUrl]'s origin; a 401 there refreshes like any API call. Catalog images (posters and
+     * backdrops) are on the CDN, a different origin, so they load with neither (CLI-24).
      */
     fun imageClient(
         base: OkHttpClient,

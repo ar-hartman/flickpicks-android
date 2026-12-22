@@ -19,6 +19,8 @@ data class LibraryItemImpl(
     val year: Int,
     val genre: String,
     val posterUrl: String?,
+    /** The detail screen's backdrop (CLI-24); null when the provider has none. */
+    val backdropUrl: String? = null,
     /** Owned season numbers joined with ", "; null for movies and whole-series TV. */
     val season: String?,
     /** TV only; null means the unit owns the whole series. */
@@ -56,6 +58,7 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
                 year = releaseYear,
                 genre = genres.joinedNames(genreIds),
                 posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
                 season = seasons?.joinToString(", "),
                 ownedSeasons = seasons,
                 format = MediaFormat.fromRaw(copy.format) ?: MediaFormat.DVD,
@@ -68,3 +71,26 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
             )
         }
     }
+
+/**
+ * What one inventory change did to the library (DEC-40): every copy of [titleId] is now [items],
+ * which is empty when the change took the title's last copy. Nothing else in the library changed,
+ * so a change made on another device arrives with the next load, not with this.
+ */
+data class LibraryTitleChange(val titleId: String, val items: List<LibraryItemImpl>) {
+    /**
+     * [library] with this title's copies replaced by [items]. They take the place of the title's
+     * first copy, and a title new to [library] goes at the end, which is where the server lists
+     * a title whose first copy was just added.
+     */
+    fun applyTo(library: List<LibraryItemImpl>): List<LibraryItemImpl> {
+        val at = library.indexOfFirst { it.titleId == titleId }
+        val others = library.filterNot { it.titleId == titleId }
+        // Everything before the title's first copy is another title's, so `at` indexes `others` too.
+        return if (at < 0) others + items else others.take(at) + items + others.drop(at)
+    }
+}
+
+/** Flattens a mutation's answer into the change it made. */
+fun InventoryMutationResponse.toTitleChange(genres: GenreTranslator): LibraryTitleChange =
+    LibraryTitleChange(mediaItemId, title?.toLibraryItems(genres).orEmpty())

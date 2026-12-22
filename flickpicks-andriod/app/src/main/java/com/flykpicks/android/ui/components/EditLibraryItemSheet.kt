@@ -141,7 +141,7 @@ private fun EditLibraryItemContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SheetTopBar("Edit Details", onCancel, enabled = !state.isBusy)
-        SheetTitleCard(state.title, state.posterUrl, flyksId = null, subtitle = "Update format or condition")
+        SheetTitleCard(state.title, state.posterUrl, subtitle = "Update format or condition")
 
         Column(
             Modifier.fillMaxWidth().sheetCard().padding(14.dp),
@@ -271,7 +271,7 @@ internal fun SheetTopBar(
 
 /** The poster thumbnail and the title, with a line saying what the sheet is for. */
 @Composable
-internal fun SheetTitleCard(title: String, posterUrl: String?, flyksId: String?, subtitle: String) {
+internal fun SheetTitleCard(title: String, posterUrl: String?, subtitle: String) {
     Row(
         Modifier.fillMaxWidth().sheetCard().padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -280,7 +280,6 @@ internal fun SheetTitleCard(title: String, posterUrl: String?, flyksId: String?,
         val thumbShape = RoundedCornerShape(10.dp)
         AsyncPosterImage(
             posterUrl = posterUrl,
-            flyksId = flyksId,
             modifier = Modifier
                 .size(width = 54.dp, height = 80.dp)
                 .clip(thumbShape)

@@ -9,6 +9,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navigation
+import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_ID
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_ORDER_ID
 import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_SEASON
@@ -220,6 +221,15 @@ fun NavGraphBuilder.insightScreens(nav: NavController) {
         SellerDashboardScreen(viewModel = hiltViewModel(), onBack = { nav.popFrom(entry) })
     }
     composable(NavRoutes.CollectionInsights.route) { entry ->
-        CollectionInsightsScreen(viewModel = hiltViewModel(), onBack = { nav.popFrom(entry) })
+        CollectionInsightsScreen(
+            viewModel = hiltViewModel(),
+            onBack = { nav.popFrom(entry) },
+            onOpenTitle = { flyksId -> nav.navigateFrom(entry, NavRoutes.ProfileTitleDetail.build(flyksId, FlykSource.COLLECTION_INSIGHTS)) },
+        )
+    }
+    // Discover's detail screen, kept in this tab. With nothing cached for the id, its first request
+    // is the title's fetch, which is also the open the server counts (DEC-19).
+    composable(NavRoutes.ProfileTitleDetail.route) { entry ->
+        SearchItemDetailScreen(viewModel = hiltViewModel(), onBack = { nav.popFrom(entry) })
     }
 }

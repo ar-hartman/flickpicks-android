@@ -2,6 +2,7 @@ package com.flykpicks.android.di
 
 import android.content.Context
 import com.flykpicks.android.AppConfig
+import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.image.AvatarPhotoEncoder
 import com.flykpicks.android.image.ImageDecoderAvatarEncoder
 import com.flykpicks.android.service.ImpressionBatcher
@@ -116,4 +117,9 @@ abstract class AppBindingsModule {
     @Binds
     @IntoSet
     abstract fun bindNotificationPreferencesState(store: NotificationPreferencesStore): PerUserState
+
+    // Not account data, but a session never spans two accounts (DEC-20).
+    @Binds
+    @IntoSet
+    abstract fun bindTelemetrySessionState(session: TelemetrySession): PerUserState
 }

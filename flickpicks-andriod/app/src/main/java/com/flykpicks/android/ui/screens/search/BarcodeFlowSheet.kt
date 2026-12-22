@@ -1,11 +1,14 @@
 package com.flykpicks.android.ui.screens.search
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,14 +23,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,15 +45,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,8 +76,12 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flykpicks.android.api.endpoints.EditionTagDTO
+import com.flykpicks.android.model.EditionDTO
+import com.flykpicks.android.model.EditionTagGroup
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.summary
 import com.flykpicks.android.ui.components.AsyncPosterImage
 import com.flykpicks.android.ui.components.BarcodeScannerView
 import com.flykpicks.android.ui.components.DecoButton
@@ -85,11 +105,23 @@ import com.flykpicks.android.ui.theme.SerifFamily
 fun BarcodeFlowSheet(viewModel: BarcodeScanViewModel, onOpenTitle: (MediaItemImpl) -> Unit) {
     if (!viewModel.isOpen) return
     val haptics = LocalHapticFeedback.current
+    val photoActions = rememberDiscPhotoActions(onPhoto = viewModel::attachPhoto, onUnavailable = viewModel::photoUnavailable)
     BarcodeSheet(onCamera = viewModel.phase.isCamera, onDismiss = viewModel::close) {
         BarcodeFlowContent(
             phase = viewModel.phase,
-            form = viewModel.form,
-            submissionError = viewModel.submissionError,
+            submission = SubmissionFormUi(
+                form = viewModel.form,
+                error = viewModel.submissionError,
+                tags = viewModel.tags,
+                labelSuggestions = viewModel.labelSuggestions,
+                photosRequired = viewModel.photosRequired,
+                photos = viewModel.photos.mapValues { (_, photo) -> photo.thumbnail?.asImageBitmap() },
+                preparingPhoto = viewModel.preparingPhoto,
+                photoError = viewModel.photoError,
+                backPhotoCheck = viewModel.backPhotoCheck,
+                canSubmit = viewModel.canSubmit,
+            ),
+            tagLabels = viewModel.tagLabels,
             scanner = { showsGuide ->
                 BarcodeScannerView(
                     onBarcodeDetected = {
@@ -101,13 +133,51 @@ fun BarcodeFlowSheet(viewModel: BarcodeScanViewModel, onOpenTitle: (MediaItemImp
             },
             onClose = viewModel::close,
             onScanAgain = viewModel::scanAgain,
-            onFormChange = viewModel::editForm,
-            onSubmit = { viewModel.submit() },
+            formActions = SubmissionFormActions(
+                onFormChange = viewModel::editForm,
+                onEditionName = viewModel::setEditionName,
+                onToggleTag = viewModel::toggleTag,
+                onStudioLabel = { viewModel.setStudioLabel(it) },
+                onPickLabel = viewModel::pickLabel,
+                onTakePhoto = photoActions.take,
+                onChoosePhoto = photoActions.choose,
+                onRemovePhoto = viewModel::removePhoto,
+                onSubmit = { viewModel.submit() },
+            ),
             onBackToForm = viewModel::backToForm,
             onAccept = { viewModel.accept()?.let(onOpenTitle) },
         )
     }
 }
+
+/** What the unknown-title step shows, besides the barcode. */
+@Immutable
+internal data class SubmissionFormUi(
+    val form: UnknownTitleForm = UnknownTitleForm(),
+    val error: String? = null,
+    val tags: List<EditionTagDTO> = emptyList(),
+    val labelSuggestions: List<String> = emptyList(),
+    val photosRequired: Boolean = false,
+    /** Each photo taken, as its thumbnail (null when none could be drawn). */
+    val photos: Map<DiscPhotoKind, ImageBitmap?> = emptyMap(),
+    val preparingPhoto: DiscPhotoKind? = null,
+    val photoError: String? = null,
+    val backPhotoCheck: BackPhotoCheck? = null,
+    val canSubmit: Boolean = false,
+)
+
+/** What the unknown-title step can do. */
+internal class SubmissionFormActions(
+    val onFormChange: ((UnknownTitleForm) -> UnknownTitleForm) -> Unit = {},
+    val onEditionName: (String) -> Unit = {},
+    val onToggleTag: (String) -> Unit = {},
+    val onStudioLabel: (String) -> Unit = {},
+    val onPickLabel: (String) -> Unit = {},
+    val onTakePhoto: (DiscPhotoKind) -> Unit = {},
+    val onChoosePhoto: (DiscPhotoKind) -> Unit = {},
+    val onRemovePhoto: (DiscPhotoKind) -> Unit = {},
+    val onSubmit: () -> Unit = {},
+)
 
 private val BarcodeScanPhase.isCamera: Boolean
     get() = this is BarcodeScanPhase.Scanning || this is BarcodeScanPhase.Resolving
@@ -132,13 +202,12 @@ private fun BarcodeSheet(onCamera: Boolean, onDismiss: () -> Unit, content: @Com
 @Composable
 internal fun BarcodeFlowContent(
     phase: BarcodeScanPhase,
-    form: UnknownTitleForm,
-    submissionError: String?,
+    submission: SubmissionFormUi,
+    tagLabels: Map<String, String>,
     scanner: @Composable (showsGuide: Boolean) -> Unit,
     onClose: () -> Unit,
     onScanAgain: () -> Unit,
-    onFormChange: ((UnknownTitleForm) -> UnknownTitleForm) -> Unit,
-    onSubmit: () -> Unit,
+    formActions: SubmissionFormActions,
     onBackToForm: () -> Unit,
     onAccept: () -> Unit,
 ) {
@@ -148,6 +217,7 @@ internal fun BarcodeFlowContent(
         is BarcodeScanPhase.Found -> TitleStep(
             barTitle = "Title Found",
             item = phase.item,
+            edition = phase.edition?.summary(tagLabels),
             showsOverview = false,
             accept = "View Details",
             reject = "Scan Again",
@@ -155,11 +225,12 @@ internal fun BarcodeFlowContent(
             onReject = onScanAgain,
             onScanAgain = onScanAgain,
         )
-        is BarcodeScanPhase.Unknown -> UnknownTitleStep(phase.upc, form, submissionError, onFormChange, onSubmit, onScanAgain)
+        is BarcodeScanPhase.Unknown -> UnknownTitleStep(phase.upc, submission, formActions, onScanAgain)
         BarcodeScanPhase.Submitting -> SubmittingStep()
         is BarcodeScanPhase.Confirming -> TitleStep(
             barTitle = "Is This Your Title?",
             item = phase.item,
+            edition = null,
             showsOverview = true,
             accept = "That’s It",
             reject = "No, Try Again",
@@ -216,6 +287,8 @@ private fun StepPage(
 private fun TitleStep(
     barTitle: String,
     item: MediaItemImpl,
+    /** The release's edition as one line, for a scanned title (DEC-45). */
+    edition: String?,
     showsOverview: Boolean,
     accept: String,
     reject: String,
@@ -235,7 +308,6 @@ private fun TitleStep(
         ) {
             AsyncPosterImage(
                 posterUrl = item.posterUrl,
-                flyksId = item.flyksId,
                 modifier = Modifier
                     .size(width = 120.dp, height = 178.dp)
                     .dropShadow(FlykShapes.small, Shadow(radius = 8.dp, color = Color.Black.copy(alpha = 0.15f), offset = DpOffset(0.dp, 4.dp)))
@@ -251,6 +323,9 @@ private fun TitleStep(
                 )
                 Text(item.releaseDate.take(4), style = FlykType.Subheadline.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass)
                 Text(item.genre, style = FlykType.Subheadline, color = FlykColors.Ink.copy(alpha = 0.6f), textAlign = TextAlign.Center)
+                edition?.let {
+                    Text(it, style = FlykType.Footnote.copy(fontWeight = FontWeight.Medium), color = FlykColors.Ink.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                }
             }
             if (showsOverview && item.overview.isNotEmpty()) {
                 Spacer(Modifier.size(20.dp))
@@ -284,16 +359,16 @@ private fun SubmittingStep() {
     }
 }
 
-/** What's printed on a disc nobody has mapped yet (iOS `UnknownTitleFormView`). */
+/** What’s printed on a disc nobody has mapped yet, and photos of its case (iOS `UnknownTitleFormView`, DEC-45). */
 @Composable
 private fun UnknownTitleStep(
     upc: String,
-    form: UnknownTitleForm,
-    submissionError: String?,
-    onFormChange: ((UnknownTitleForm) -> UnknownTitleForm) -> Unit,
-    onSubmit: () -> Unit,
+    state: SubmissionFormUi,
+    actions: SubmissionFormActions,
     onScanAgain: () -> Unit,
 ) {
+    val form = state.form
+    val onFormChange = actions.onFormChange
     StepPage("Tell Us About This Title", onScanAgain) {
         Column(
             Modifier
@@ -305,7 +380,7 @@ private fun UnknownTitleStep(
                 .padding(top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            submissionError?.let { SheetErrorCard(it) }
+            state.error?.let { SheetErrorCard(it) }
 
             Row(Modifier.fillMaxWidth().sheetCard().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 FormLabel("UPC")
@@ -353,16 +428,176 @@ private fun UnknownTitleStep(
                     )
                 }
                 FormDivider()
-                FormInputRow("Edition", "e.g. Director’s Cut", form.edition, { v -> onFormChange { it.copy(edition = v) } })
-                FormDivider()
-                FormInputRow("Distributor", "e.g. Criterion Collection", form.distributor, { v -> onFormChange { it.copy(distributor = v) } })
+                FormInputRow("Discs", "1", form.discCount, { v -> onFormChange { it.copy(discCount = v.digits(3)) } }, numeric = true)
+                if (!form.isDiscCountValid) FieldNote("From 1 to ${UnknownTitleForm.MAX_DISC_COUNT}.", isProblem = true)
             }
 
+            FormCard {
+                SectionLabel("EDITION")
+                FormInputRow("Name", "e.g. 25th Anniversary", form.editionName, actions.onEditionName, capitalization = KeyboardCapitalization.Words)
+                if (state.tags.isNotEmpty()) {
+                    FormDivider()
+                    EditionTagPicker(state.tags, form.editionTags, actions.onToggleTag)
+                }
+                FormDivider()
+                FormInputRow("Label", "e.g. Criterion Collection", form.studioLabel, actions.onStudioLabel, capitalization = KeyboardCapitalization.Words)
+                if (state.labelSuggestions.isNotEmpty()) LabelSuggestions(state.labelSuggestions, actions.onPickLabel)
+            }
+
+            if (state.photosRequired) PhotosCard(form, state, actions)
+
             Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-                DecoButton(onClick = onSubmit, enabled = form.canSubmit) { Text("Find Title") }
+                DecoButton(onClick = actions.onSubmit, enabled = state.canSubmit) { Text("Find Title") }
             }
         }
     }
+}
+
+/** The tags, grouped as EP-093 groups them; the edition name pre-picks the ones it suggests. */
+@Composable
+private fun EditionTagPicker(tags: List<EditionTagDTO>, selected: Set<String>, onToggle: (String) -> Unit) {
+    val grouped = tags.groupBy { EditionTagGroup.of(it.group) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FormLabel("Tags")
+        // Known groups in their order, then any group this build doesn't name, as one.
+        (EditionTagGroup.entries.map { it to grouped[it].orEmpty() } + (null to grouped[null].orEmpty()))
+            .filter { (_, inGroup) -> inGroup.isNotEmpty() }
+            .forEach { (group, inGroup) ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(group?.title ?: "Other", style = FlykType.Caption, color = FlykColors.InkMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        inGroup.forEach { tag -> TagChip(tag.label, tag.tag in selected) { onToggle(tag.tag) } }
+                    }
+                }
+            }
+    }
+}
+
+@Composable
+private fun TagChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        label,
+        modifier = Modifier
+            .clip(shape)
+            .background(if (isSelected) FlykColors.Brass.copy(alpha = 0.18f) else SegmentTrack)
+            .border(1.dp, if (isSelected) FlykColors.Brass else Color.Transparent, shape)
+            .toggleable(value = isSelected, role = Role.Checkbox, onValueChange = { onClick() })
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        style = FlykType.Footnote.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
+        color = FlykColors.Ink,
+    )
+}
+
+/** Approved labels for what's typed (EP-092). Tapping one fills the field; typed text is sent otherwise. */
+@Composable
+private fun LabelSuggestions(names: List<String>, onPick: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        names.forEach { name ->
+            Text(
+                name,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = "Use this label") { onPick(name) }
+                    .padding(vertical = 8.dp),
+                style = FlykType.Subheadline,
+                color = FlykColors.Brass,
+                textAlign = TextAlign.End,
+            )
+        }
+    }
+}
+
+/** The case's front and back, and its discs when there's more than one (DEC-45). */
+@Composable
+private fun PhotosCard(form: UnknownTitleForm, state: SubmissionFormUi, actions: SubmissionFormActions) {
+    FormCard {
+        SectionLabel("PHOTOS")
+        Text(
+            "This disc is new to us. Photos of the case let our team check its details; only they see them.",
+            style = FlykType.Footnote,
+            color = FlykColors.InkMuted,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            form.requiredPhotos.forEach { kind ->
+                PhotoSlot(
+                    kind = kind,
+                    taken = kind in state.photos,
+                    thumbnail = state.photos[kind],
+                    isPreparing = state.preparingPhoto == kind,
+                    enabled = state.preparingPhoto == null,
+                    actions = actions,
+                )
+            }
+        }
+        if (form.needsDiscsPhoto) FieldNote("With more than one disc, add a photo of the case open with every disc in it.")
+        when (state.backPhotoCheck) {
+            BackPhotoCheck.NOT_FOUND -> FieldNote("We couldn’t read a barcode in the back photo. If it’s blurry or has glare, retake it.", isProblem = true)
+            BackPhotoCheck.MISMATCH -> FieldNote("The barcode in the back photo isn’t the one you scanned. Check it’s this disc’s case.", isProblem = true)
+            BackPhotoCheck.MATCH, null -> Unit
+        }
+        state.photoError?.let { FieldNote(it, isProblem = true) }
+    }
+}
+
+/** One photo: empty, being prepared, or taken. Tapping it offers the camera or the photo library. */
+@Composable
+private fun PhotoSlot(
+    kind: DiscPhotoKind,
+    taken: Boolean,
+    thumbnail: ImageBitmap?,
+    isPreparing: Boolean,
+    enabled: Boolean,
+    actions: SubmissionFormActions,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box {
+            Box(
+                Modifier
+                    .size(width = 84.dp, height = 112.dp)
+                    .clip(shape)
+                    .background(SegmentTrack)
+                    .border(1.dp, if (taken) Color.Transparent else FlykColors.Brass.copy(alpha = 0.6f), shape)
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClickLabel = if (taken) "Change the ${kind.title.lowercase()} photo" else "Add the ${kind.title.lowercase()} photo",
+                    ) { menuOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    isPreparing -> CircularProgressIndicator(Modifier.size(24.dp), color = FlykColors.Brass, strokeWidth = 2.dp)
+                    thumbnail != null -> Image(thumbnail, contentDescription = "${kind.title} photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    taken -> Icon(Icons.Filled.CheckCircle, contentDescription = "${kind.title} photo added", tint = FlykColors.Jade)
+                    else -> Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = FlykColors.Brass)
+                }
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text(if (taken) "Retake Photo" else "Take Photo") }, onClick = {
+                    menuOpen = false
+                    actions.onTakePhoto(kind)
+                })
+                DropdownMenuItem(text = { Text("Choose from Photos") }, onClick = {
+                    menuOpen = false
+                    actions.onChoosePhoto(kind)
+                })
+                if (taken) {
+                    DropdownMenuItem(text = { Text("Remove", color = FlykColors.DangerRed) }, onClick = {
+                        menuOpen = false
+                        actions.onRemovePhoto(kind)
+                    })
+                }
+            }
+        }
+        Text(kind.title, style = FlykType.Caption.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+    }
+}
+
+@Composable
+private fun FieldNote(text: String, isProblem: Boolean = false) {
+    Text(text, style = FlykType.Footnote, color = if (isProblem) FlykColors.DangerRed else FlykColors.InkMuted)
 }
 
 private fun String.digits(max: Int) = filter(Char::isDigit).take(max)
@@ -395,17 +630,25 @@ private fun FormInputRow(
     value: String,
     onValueChange: (String) -> Unit,
     numeric: Boolean = false,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Words,
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
         FormLabel(label)
         Box(Modifier.weight(1f).padding(start = 16.dp), contentAlignment = Alignment.CenterEnd) {
-            FormField(label, placeholder, value, onValueChange, numeric)
+            FormField(label, placeholder, value, onValueChange, numeric, capitalization)
         }
     }
 }
 
 @Composable
-private fun FormField(label: String, placeholder: String, value: String, onValueChange: (String) -> Unit, numeric: Boolean) {
+private fun FormField(
+    label: String,
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    numeric: Boolean,
+    capitalization: KeyboardCapitalization,
+) {
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -415,7 +658,7 @@ private fun FormField(label: String, placeholder: String, value: String, onValue
         keyboardOptions = if (numeric) {
             KeyboardOptions(keyboardType = KeyboardType.Number)
         } else {
-            KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+            KeyboardOptions(capitalization = capitalization)
         },
         cursorBrush = SolidColor(FlykColors.Brass),
         decorationBox = { field ->
@@ -485,15 +728,23 @@ private val SegmentTrack = Color(0x1F767680)
 // MARK: Previews
 
 @Composable
-private fun PreviewFlow(phase: BarcodeScanPhase, form: UnknownTitleForm = UnknownTitleForm(), error: String? = null) {
+private fun PreviewFlow(phase: BarcodeScanPhase, submission: SubmissionFormUi = SubmissionFormUi()) {
     FlykPicksTheme {
         BarcodeFlowContent(
-            phase = phase, form = form, submissionError = error,
+            phase = phase, submission = submission, tagLabels = PreviewTags.associate { it.tag to it.label },
             scanner = { Box(Modifier.fillMaxSize().background(Color.DarkGray)) },
-            onClose = {}, onScanAgain = {}, onFormChange = {}, onSubmit = {}, onBackToForm = {}, onAccept = {},
+            onClose = {}, onScanAgain = {}, formActions = SubmissionFormActions(), onBackToForm = {}, onAccept = {},
         )
     }
 }
+
+private val PreviewTags = listOf(
+    EditionTagDTO("STEELBOOK", "Steelbook", "PACKAGING"),
+    EditionTagDTO("SLIPCOVER", "Slipcover", "PACKAGING"),
+    EditionTagDTO("DIRECTORS_CUT", "Director's cut", "CUT"),
+    EditionTagDTO("LIMITED_EDITION", "Limited edition", "RELEASE"),
+    EditionTagDTO("ANNIVERSARY_EDITION", "Anniversary edition", "RELEASE"),
+)
 
 @Preview(device = "spec:width=411dp,height=891dp")
 @Composable
@@ -501,14 +752,28 @@ private fun ResolvingPreview() = PreviewFlow(BarcodeScanPhase.Resolving("0123456
 
 @Preview(device = "spec:width=411dp,height=891dp")
 @Composable
-private fun FoundPreview() = PreviewFlow(BarcodeScanPhase.Found(PreviewMediaItems.first()))
+private fun FoundPreview() = PreviewFlow(
+    BarcodeScanPhase.Found(
+        PreviewMediaItems.first(),
+        EditionDTO(editionName = "25th Anniversary Edition", editionTags = listOf("STEELBOOK"), studioLabel = "Arrow Video", regionCode = null, discCount = 2, outOfPrint = null),
+    ),
+)
 
-@Preview(device = "spec:width=360dp,height=800dp")
+@Preview(device = "spec:width=360dp,height=1400dp")
 @Composable
 private fun UnknownPreview() = PreviewFlow(
     BarcodeScanPhase.Unknown("012345678905"),
-    UnknownTitleForm(title = "Heat", mediaType = SubmissionMediaType.TV, year = "1995"),
-    error = "No TMDB match found. Try adjusting the title or year and searching again.",
+    SubmissionFormUi(
+        form = UnknownTitleForm(title = "Heat", year = "1995", editionName = "Limited Steelbook", editionTags = setOf("STEELBOOK", "LIMITED_EDITION"), studioLabel = "Arr", discCount = "2"),
+        error = "No TMDB match found. Try adjusting the title or year and searching again.",
+        tags = PreviewTags,
+        labelSuggestions = listOf("Arrow Video", "Arrow Academy"),
+        photosRequired = true,
+        photos = mapOf(DiscPhotoKind.FRONT to null),
+        preparingPhoto = DiscPhotoKind.BACK,
+        backPhotoCheck = null,
+        canSubmit = false,
+    ),
 )
 
 @Preview(device = "spec:width=411dp,height=891dp")

@@ -16,7 +16,7 @@ import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryListJson
+import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.libraryPageJson
 import com.flykpicks.android.testing.path
 import com.flykpicks.android.testing.twinPeaksJson
@@ -160,7 +160,7 @@ class LibraryViewModelTest {
     @Test
     fun removal_waitsForConfirmation_thenRemovesTheCopy() {
         val vm = loadedViewModel()
-        routes.on(LIBRARY_REMOVE_PATH, json(libraryListJson(heatJson(HEAT_BLURAY), twinPeaksJson())))
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
         val heatDvd = vm.library.value.item("heat-dvd")!!
 
         vm.requestRemoval(heatDvd)

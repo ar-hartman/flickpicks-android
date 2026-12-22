@@ -16,7 +16,8 @@ import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryListJson
+import com.flykpicks.android.testing.heatChangedJson
+import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.mediaListJson
 import com.flykpicks.android.testing.movieItemJson
 import com.flykpicks.android.testing.path
@@ -47,6 +48,7 @@ import org.junit.Test
 private const val HEAT_ITEM_PATH = "v1/media/heat"
 private const val PEAKS_ITEM_PATH = "v1/media/peaks"
 private const val PEAKS_SEASONS_PATH = "v1/media/tv/peaks/seasons"
+private const val RONIN_ITEM_PATH = "v1/media/ronin"
 
 /** A title opened from Discover and its add sheet, against the production networking stack. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -142,6 +144,44 @@ class SearchItemDetailViewModelTest {
         routes.awaitRequests(PEAKS_SEASONS_PATH, 1)
     }
 
+    // CLI-24. Ronin has no response queued by setUp, so each test answers its detail fetch itself.
+
+    private val listedBackdrop = "https://cdn.example/backdrops/w1280/listed.jpg"
+
+    private fun openRoninFromSearch(): SearchItemDetailViewModel {
+        val ronin = movieItemJson("ronin", "Ronin", "[80]", backdropUrl = listedBackdrop)
+        routes.on(SEARCH_PATH, json(mediaListJson(ronin, heat)))
+        runBlocking { stores.search.search("anything") }
+        return viewModel("ronin", FlykSource.SEARCH_RESULTS)
+    }
+
+    @Test
+    fun theBackdrop_isTheRowsAtOnce_thenTheTitlesOwnWhenItDiffers() {
+        val pinned = "https://cdn.example/backdrops/w1280/pinned.jpg"
+        routes.on(RONIN_ITEM_PATH, json(movieItemJson("ronin", "Ronin", "[80]", backdropUrl = pinned)))
+        val detail = routes.hold(RONIN_ITEM_PATH)
+
+        val vm = openRoninFromSearch()
+
+        routes.awaitRequests(RONIN_ITEM_PATH, 1)
+        assertEquals("shown before the title's own answer", listedBackdrop, vm.item?.backdropUrl)
+        detail.countDown()
+        eventually { vm.item?.backdropUrl == pinned }
+        assertEquals("Ronin", vm.item?.title)
+    }
+
+    @Test
+    fun theRowsBackdrop_stays_whenTheTitlesOwnFetchFails() {
+        routes.on(RONIN_ITEM_PATH, errorJson(500, "internal_error", "Something went wrong."))
+
+        val vm = openRoninFromSearch()
+
+        routes.awaitRequests(RONIN_ITEM_PATH, 1)
+        Thread.sleep(200)
+        assertEquals(listedBackdrop, vm.item?.backdropUrl)
+        assertNull(vm.loadError)
+    }
+
     @Test
     fun aRestoredTitleTheServerCantFind_saysWhy_andRetryAsksAgain() {
         routes.on("v1/media/gone", errorJson(404, "not_found", "No media item found."), json(movieItemJson("gone", "Found it")))
@@ -161,7 +201,7 @@ class SearchItemDetailViewModelTest {
 
     @Test
     fun addingAFilm_sendsOneCopy_closesTheSheet_andTheLibraryHasIt() {
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(heatJson())))
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson()))
         val vm = openFromSearch("heat")
 
         vm.openAddSheet()
@@ -180,7 +220,7 @@ class SearchItemDetailViewModelTest {
 
     @Test
     fun addingAWholeSeries_sendsAllSeasons() {
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(twinPeaksJson())))
+        routes.on(LIBRARY_ADD_PATH, json(twinPeaksChangedJson()))
         val vm = openFromSearch("peaks")
 
         vm.openAddSheet()
@@ -195,7 +235,7 @@ class SearchItemDetailViewModelTest {
 
     @Test
     fun pickedSeasons_goOneCopyPerFormatAndCondition_lowestSeasonFirst() {
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(twinPeaksJson())), json(libraryListJson(twinPeaksJson())))
+        routes.on(LIBRARY_ADD_PATH, json(twinPeaksChangedJson()), json(twinPeaksChangedJson()))
         val vm = openFromSearch("peaks")
 
         vm.openAddSheet()
@@ -218,9 +258,9 @@ class SearchItemDetailViewModelTest {
     fun whenALaterCopyFails_theSeasonsAlreadyAddedLeaveTheSelection_soSavingAgainSendsOnlyTheRest() {
         routes.on(
             LIBRARY_ADD_PATH,
-            json(libraryListJson(twinPeaksJson())),
+            json(twinPeaksChangedJson()),
             errorJson(500, "server_error", "Couldn't add that."),
-            json(libraryListJson(twinPeaksJson(PEAKS_BLURAY))),
+            json(twinPeaksChangedJson(PEAKS_BLURAY)),
         )
         val vm = openFromSearch("peaks")
         vm.openAddSheet()
@@ -254,7 +294,7 @@ class SearchItemDetailViewModelTest {
 
     @Test
     fun theSheet_cantBeClosedOrChangedWhileSaving() {
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(heatJson())))
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson()))
         val inFlight = routes.hold(LIBRARY_ADD_PATH)
         val vm = openFromSearch("heat")
         vm.openAddSheet()

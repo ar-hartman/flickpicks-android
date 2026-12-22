@@ -73,7 +73,6 @@ fun SearchRowPosterCard(
 ) {
     PosterCard(
         posterUrl = item.posterUrl,
-        flyksId = item.flyksId,
         title = item.title,
         year = item.releaseDate.take(4).ifBlank { null },
         width = posterWidth,
@@ -96,7 +95,6 @@ fun LibraryRowPosterCard(
     Box(modifier) {
         PosterCard(
             posterUrl = item.posterUrl,
-            flyksId = item.titleId,
             title = item.title,
             year = item.year.takeIf { it > 0 }?.toString(),
             width = posterWidth,
@@ -133,7 +131,6 @@ fun LibraryRowPosterCard(
 @Composable
 private fun PosterCard(
     posterUrl: String?,
-    flyksId: String?,
     title: String,
     year: String?,
     width: Dp,
@@ -142,7 +139,6 @@ private fun PosterCard(
     Column(modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AsyncPosterImage(
             posterUrl = posterUrl,
-            flyksId = flyksId,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)

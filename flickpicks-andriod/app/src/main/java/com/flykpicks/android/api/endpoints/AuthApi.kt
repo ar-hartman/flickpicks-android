@@ -20,6 +20,7 @@ import com.flykpicks.android.model.auth.UserRegistrationRequest
 import com.flykpicks.android.model.auth.UserRegistrationResponseDTO
 import retrofit2.Call
 import retrofit2.http.Body
+import retrofit2.http.Header
 import retrofit2.http.POST
 
 /** Public auth endpoints: no bearer token, and a 401 never triggers a refresh. */
@@ -41,9 +42,18 @@ interface AuthApi {
     @POST("v2/auth/mfa/reset-request")
     suspend fun requestMFAReset(@Body body: MFAResetRequestBody)
 
+    /**
+     * [locale] (BCP-47, e.g. `en-US`) and [timezone] (IANA, e.g. `America/New_York`) are the
+     * server's origination headers, read only here: they give the admin region breakdown its
+     * input (DEC-28). Optional; a null value omits the header.
+     */
     @Unauthenticated
     @POST("v1/users/register")
-    suspend fun register(@Body body: UserRegistrationRequest): UserRegistrationResponseDTO
+    suspend fun register(
+        @Body body: UserRegistrationRequest,
+        @Header(LOCALE_HEADER) locale: String?,
+        @Header(TIMEZONE_HEADER) timezone: String?,
+    ): UserRegistrationResponseDTO
 
     @Unauthenticated
     @POST("v1/users/verify-email")
@@ -65,7 +75,13 @@ interface AuthApi {
     @Unauthenticated
     @POST("v1/users/changeLostPassword")
     suspend fun changeLostPassword(@Body body: ChangeLostPasswordBody)
+
+    companion object {
+        const val LOCALE_HEADER = "X-Flyk-Locale"
+        const val TIMEZONE_HEADER = "X-Flyk-Timezone"
+    }
 }
+
 
 /**
  * Token refresh, called synchronously from `TokenAuthenticator` on a client without auth

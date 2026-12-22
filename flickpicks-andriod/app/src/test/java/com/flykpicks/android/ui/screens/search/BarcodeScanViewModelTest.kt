@@ -2,15 +2,22 @@ package com.flykpicks.android.ui.screens.search
 
 import androidx.lifecycle.SavedStateHandle
 import com.flykpicks.android.api.endpoints.FlykSource
+import com.flykpicks.android.image.BackPhotoBarcodeReader
+import com.flykpicks.android.image.DiscPhoto
+import com.flykpicks.android.image.DiscPhotoEncoder
+import com.flykpicks.android.image.UnreadablePhotoException
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.TestStores
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.movieItemJson
+import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.tvItemJson
 import com.flykpicks.android.ui.navigation.NavRoutes
@@ -25,6 +32,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.MultipartReader
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,10 +42,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 private const val LOOKUP_PATH = "v1/search/barcode"
 private const val SUBMIT_PATH = "v1/media/submissions"
+private const val TAGS_PATH = "v1/editions/tags"
+private const val LABELS_PATH = "v1/labels"
 private const val UPC = "012569593466"
+
+/** EP-093's answer, cut down: two packaging tags, a cut, and a release tag. */
+private const val TAGS_JSON = """[
+  {"tag":"STEELBOOK","label":"Steelbook","group":"PACKAGING","keywords":["steelbook","steel book"]},
+  {"tag":"BOX_SET","label":"Box set","group":"PACKAGING","keywords":["box set","boxset","complete series"]},
+  {"tag":"DIRECTORS_CUT","label":"Director's cut","group":"CUT","keywords":["directors cut","director cut"]},
+  {"tag":"LIMITED_EDITION","label":"Limited edition","group":"RELEASE","keywords":["limited"]}
+]"""
 
 /** The barcode sheet's steps, against the production networking stack. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -45,24 +66,37 @@ class BarcodeScanViewModelTest {
     private lateinit var net: TestNetwork
     private lateinit var stores: TestStores
     private lateinit var vm: BarcodeScanViewModel
+    private val main = UnconfinedTestDispatcher()
     private val routes = Routes()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val encoder = FakePhotoEncoder()
+    private val backReader = FakeBackPhotoReader()
 
     private val heat = movieItemJson("heat", "Heat", "[80, 18]")
     private val peaks = tvItemJson("peaks", "Twin Peaks")
 
-    /** A scan result since DEP-16: the title inside an envelope with the barcode's consensus. */
-    private fun lookupJson(item: String, status: String = "CONFIRMED") =
-        """{"item":$item,"status":"$status","votes":3,"votesAgainst":1,"alternatives":[],"yourVote":null}"""
+    /** A scan result since LIB-09: the title, the release's format and edition, and the caller's dispute. */
+    private fun lookupJson(item: String, status: String = "PROVISIONAL", edition: String = "null") =
+        """{"item":$item,"format":"BLURAY","alsoIncludes":[],"status":"$status","edition":$edition,"yourDispute":null}"""
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(main)
         server = MockWebServer().apply { dispatcher = routes; start() }
         net = TestNetwork(server).apply { signIn() }
         stores = TestStores(net, appScope)
-        vm = BarcodeScanViewModel(BarcodeService(net.api(), net.genres), stores.genres, stores.search)
-        vm.open()
+        val editions = EditionService(net.api())
+        vm = BarcodeScanViewModel(
+            BarcodeService(net.api(), net.genres),
+            editions,
+            EditionTagStore(editions),
+            encoder,
+            backReader,
+            stores.genres,
+            stores.search,
+        )
+        routes.on(TAGS_PATH, json(TAGS_JSON))
+        vm.open().await()
     }
 
     @After
@@ -72,13 +106,19 @@ class BarcodeScanViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun Job?.await() = runBlocking { checkNotNull(this@await).join() }
+    private fun Job?.await() = this?.let { runBlocking { it.join() } }
 
     /** Scans [UPC] into the form, the way a barcode nobody has mapped arrives there. */
     private fun scanUnknown() {
         routes.on(LOOKUP_PATH, errorJson(404, "not_found", "No catalog title is mapped to that barcode"))
         vm.onBarcodeScanned(UPC).await()
         assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
+    }
+
+    /** The case's front and back, as a 404's form needs. */
+    private fun attachCasePhotos() {
+        vm.attachPhoto(DiscPhotoKind.FRONT, "content://front").await()
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back").await()
     }
 
     // MARK: Lookup
@@ -99,20 +139,43 @@ class BarcodeScanViewModelTest {
     }
 
     @Test
-    fun aDisputedBarcode_stillShowsItsLeadingTitle() {
-        routes.on(LOOKUP_PATH, json(lookupJson(peaks, status = "DISPUTED")))
+    fun aMappedBarcode_carriesItsReleasesEdition() {
+        routes.on(
+            LOOKUP_PATH,
+            json(
+                lookupJson(
+                    heat,
+                    edition = """{"editionName":"25th Anniversary Edition","editionTags":["STEELBOOK","LIMITED_EDITION"],"studioLabel":"Arrow Video","regionCode":null,"discCount":2,"outOfPrint":null}""",
+                ),
+            ),
+        )
+        vm.onBarcodeScanned(UPC).await()
+
+        val edition = checkNotNull((vm.phase as BarcodeScanPhase.Found).edition)
+        assertEquals("25th Anniversary Edition", edition.editionName)
+        assertEquals(listOf("STEELBOOK", "LIMITED_EDITION"), edition.editionTags)
+        assertEquals("Arrow Video", edition.studioLabel)
+        assertEquals("Steelbook", vm.tagLabels["STEELBOOK"])
+    }
+
+    @Test
+    fun aReviewedBarcode_showsItsTitle() {
+        routes.on(LOOKUP_PATH, json(lookupJson(peaks, status = "VERIFIED")))
         vm.onBarcodeScanned(UPC).await()
 
         val found = vm.phase as BarcodeScanPhase.Found
         assertEquals(MediaType.TV, found.item.mediaType)
         assertEquals("Twin Peaks", found.item.title)
+        assertNull(found.edition)
     }
 
     @Test
-    fun anUnmappedBarcode_goesToAnEmptyForm() {
+    fun anUnmappedBarcode_goesToAnEmptyForm_thatAsksForPhotos() {
         scanUnknown()
         assertEquals(UnknownTitleForm(), vm.form)
         assertNull(vm.submissionError)
+        assertTrue(vm.photosRequired)
+        assertEquals(listOf(DiscPhotoKind.FRONT, DiscPhotoKind.BACK), vm.form.requiredPhotos)
     }
 
     @Test
@@ -123,10 +186,11 @@ class BarcodeScanViewModelTest {
     }
 
     @Test
-    fun aFailedLookup_goesToTheFormToo_asOnIos() {
+    fun aFailedLookup_goesToTheFormToo_withoutAskingForPhotosYet() {
         routes.on(LOOKUP_PATH, status(500))
         vm.onBarcodeScanned(UPC).await()
         assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
+        assertFalse("the barcode may be on file; the server says if photos are needed", vm.photosRequired)
     }
 
     @Test
@@ -163,6 +227,7 @@ class BarcodeScanViewModelTest {
     fun aClosedSheet_ignoresReads_andReopensOnTheCamera() {
         scanUnknown()
         vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
 
         vm.close()
         assertFalse(vm.isOpen)
@@ -171,12 +236,15 @@ class BarcodeScanViewModelTest {
         vm.open()
         assertEquals(BarcodeScanPhase.Scanning, vm.phase)
         assertEquals(UnknownTitleForm(), vm.form)
+        assertTrue(vm.photos.isEmpty())
+        assertFalse(vm.photosRequired)
+        assertEquals("the tags are loaded once", 1, routes.requestsTo(TAGS_PATH).size)
     }
 
     // MARK: Submission
 
     @Test
-    fun aFilm_isSubmittedWithItsHints_andItsMatchIsShownToConfirm() {
+    fun aFilm_isSubmittedAsMultipart_withItsHintsAndPhotos_andItsMatchIsShownToConfirm() {
         scanUnknown()
         routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
         vm.editForm {
@@ -186,19 +254,29 @@ class BarcodeScanViewModelTest {
                 // Typed while "TV Show" was picked, then switched back: a film has no season.
                 season = "2",
                 format = MediaFormat.DVD,
-                edition = " Director’s Cut ",
-                distributor = "   ",
+                studioLabel = "   ",
             )
         }
+        vm.setEditionName(" Director’s  Cut ")
+        attachCasePhotos()
 
         vm.submit().await()
 
         val confirming = vm.phase as BarcodeScanPhase.Confirming
         assertEquals("Heat", confirming.item.title)
+        val parts = partsOf(routes.requestsTo(SUBMIT_PATH).single())
+        assertEquals(listOf("submission", "front", "back"), parts.keys.toList())
+        val submission = parts.getValue("submission")
+        assertTrue(submission.contentType.orEmpty(), submission.contentType.orEmpty().startsWith("application/json"))
+        assertNull("the JSON part is a field, not a file", submission.fileName)
         assertEquals(
-            """{"upc":"$UPC","title":"Heat","mediaType":"movie","year":1995,"format":"DVD","edition":"Director’s Cut"}""",
-            routes.bodyOf(SUBMIT_PATH),
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","year":1995,"format":"DVD","editionName":"Director’s Cut","editionTags":["DIRECTORS_CUT"]}""",
+            submission.text,
         )
+        assertEquals("image/jpeg", parts.getValue("front").contentType)
+        assertEquals("front.jpg", parts.getValue("front").fileName)
+        assertEquals("jpeg:content://front", parts.getValue("front").text)
+        assertEquals("jpeg:content://back", parts.getValue("back").text)
     }
 
     @Test
@@ -206,19 +284,97 @@ class BarcodeScanViewModelTest {
         scanUnknown()
         routes.on(SUBMIT_PATH, json("""{"item":$peaks}"""))
         vm.editForm { it.copy(title = "Twin Peaks", mediaType = SubmissionMediaType.TV, season = "2") }
+        attachCasePhotos()
 
         vm.submit().await()
 
         assertEquals(
             """{"upc":"$UPC","title":"Twin Peaks","mediaType":"tv","season":2,"format":"BLURAY"}""",
-            routes.bodyOf(SUBMIT_PATH),
+            partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
         )
+    }
+
+    @Test
+    fun theEditionsLabelAndDiscCount_areSent() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat", discCount = "1") }
+        vm.setStudioLabel(" Arrow  Video ")
+        attachCasePhotos()
+
+        vm.submit().await()
+
+        assertEquals(
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"BLURAY","studioLabel":"Arrow Video","discCount":1}""",
+            partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
+        )
+    }
+
+    @Test
+    fun withoutTheFrontAndBack_aNewDiscCantBeSubmitted() {
+        scanUnknown()
+        vm.editForm { it.copy(title = "Heat") }
+        assertFalse(vm.canSubmit)
+        assertNull(vm.submit())
+
+        vm.attachPhoto(DiscPhotoKind.FRONT, "content://front").await()
+        assertFalse(vm.canSubmit)
+
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back").await()
+        assertTrue(vm.canSubmit)
+
+        vm.removePhoto(DiscPhotoKind.FRONT)
+        assertFalse(vm.canSubmit)
+        assertTrue(routes.requestsTo(SUBMIT_PATH).isEmpty())
+    }
+
+    @Test
+    fun moreThanOneDisc_needsThePhotoOfThemAll_andSendsIt() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat", discCount = "3") }
+        attachCasePhotos()
+        assertEquals(DiscPhotoKind.entries, vm.form.requiredPhotos)
+        assertFalse(vm.canSubmit)
+
+        vm.attachPhoto(DiscPhotoKind.DISCS, "content://discs").await()
+        vm.submit().await()
+
+        val parts = partsOf(routes.requestsTo(SUBMIT_PATH).single())
+        assertEquals(listOf("submission", "front", "back", "discs"), parts.keys.toList())
+        assertEquals("jpeg:content://discs", parts.getValue("discs").text)
+        assertTrue(parts.getValue("submission").text.contains(""""discCount":3"""))
+    }
+
+    @Test
+    fun theDiscsPhoto_isLeftOut_onceTheCountIsBackToOne() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat", discCount = "2") }
+        attachCasePhotos()
+        vm.attachPhoto(DiscPhotoKind.DISCS, "content://discs").await()
+        vm.editForm { it.copy(discCount = "") }
+
+        vm.submit().await()
+
+        assertEquals(listOf("submission", "front", "back"), partsOf(routes.requestsTo(SUBMIT_PATH).single()).keys.toList())
+    }
+
+    @Test
+    fun zeroDiscs_isRefusedOnTheForm() {
+        scanUnknown()
+        vm.editForm { it.copy(title = "Heat", discCount = "0") }
+        attachCasePhotos()
+
+        assertFalse(vm.form.isDiscCountValid)
+        assertFalse(vm.canSubmit)
     }
 
     @Test
     fun withoutATitle_nothingIsSubmitted() {
         scanUnknown()
         vm.editForm { it.copy(title = "   ", year = "1995") }
+        attachCasePhotos()
 
         assertNull(vm.submit())
         assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
@@ -226,10 +382,41 @@ class BarcodeScanViewModelTest {
     }
 
     @Test
-    fun noMatch_returnsToTheFilledForm_sayingWhy() {
+    fun afterAFailedLookup_theFormIsSentWithoutPhotos_andAsksForThemIfTheServerDoes() {
+        routes.on(LOOKUP_PATH, status(500))
+        vm.onBarcodeScanned(UPC).await()
+        routes.on(
+            SUBMIT_PATH,
+            errorJson(400, "photo_required", "A photo of the front of the case is required (part 'front')"),
+            json("""{"item":$heat}"""),
+        )
+        vm.editForm { it.copy(title = "Heat") }
+        assertTrue(vm.canSubmit)
+
+        vm.submit().await()
+
+        assertEquals(listOf("submission"), partsOf(routes.requestsTo(SUBMIT_PATH).single()).keys.toList())
+        assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
+        assertTrue(vm.photosRequired)
+        assertFalse(vm.canSubmit)
+        assertEquals(
+            "This disc isn’t in our catalog yet. Add photos of the case’s front and back (and of the discs, if there’s more than one) to submit it.",
+            vm.submissionError,
+        )
+
+        attachCasePhotos()
+        vm.submit().await()
+
+        assertTrue(vm.phase is BarcodeScanPhase.Confirming)
+        assertEquals(listOf("submission", "front", "back"), partsOf(routes.requestsTo(SUBMIT_PATH).last()).keys.toList())
+    }
+
+    @Test
+    fun noMatch_returnsToTheFilledForm_sayingWhy_withThePhotosKept() {
         scanUnknown()
         routes.on(SUBMIT_PATH, errorJson(422, "no_match", "No catalog title could be matched from those details."))
         vm.editForm { it.copy(title = "Hezt", year = "1995") }
+        attachCasePhotos()
 
         vm.submit().await()
 
@@ -237,6 +424,7 @@ class BarcodeScanViewModelTest {
         assertEquals("No TMDB match found. Try adjusting the title or year and searching again.", vm.submissionError)
         assertEquals("Hezt", vm.form.title)
         assertEquals("1995", vm.form.year)
+        assertEquals(setOf(DiscPhotoKind.FRONT, DiscPhotoKind.BACK), vm.photos.keys)
     }
 
     @Test
@@ -244,6 +432,7 @@ class BarcodeScanViewModelTest {
         scanUnknown()
         routes.on(SUBMIT_PATH, errorJson(502, "upstream_error", "Provider down"))
         vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
 
         vm.submit().await()
 
@@ -251,10 +440,63 @@ class BarcodeScanViewModelTest {
     }
 
     @Test
+    fun theServersPhotoAndEditionRefusals_readAsTheAppsOwnWords() {
+        scanUnknown()
+        vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
+        val answers = listOf(
+            errorJson(400, "photo_unreadable", "The 'back' photo can't be read") to
+                "One of the photos couldn’t be read. Retake it and try again.",
+            errorJson(400, "photo_unsupported_type", "The 'front' photo must be a JPEG or PNG") to
+                "One of the photos isn’t a JPEG or PNG. Retake it and try again.",
+            errorJson(400, "photo_dimensions_invalid", "The 'front' photo is over 40 megapixels") to
+                "One of the photos is too large or too small. Retake it and try again.",
+            errorJson(413, "upload_too_large", "Too large") to
+                "The photos are too large to send. Retake them and try again.",
+            errorJson(400, "invalid_edition_name", "editionName can't contain a link") to
+                "The edition name can’t hold a link or unusual characters, and can be up to 120 characters.",
+            errorJson(400, "invalid_studio_label", "studioLabel is longer than 100 characters") to
+                "The label can’t hold a link or unusual characters, and can be up to 100 characters.",
+            errorJson(400, "invalid_disc_count", "discCount must be from 1 to 999") to
+                "The number of discs has to be from 1 to 999.",
+            errorJson(503, "server_busy", "Busy") to
+                "We’re busy processing photos right now. Try again in a few seconds.",
+            rateLimitedJson("Too many photo uploads. Try again in a minute.") to
+                "Too many photo uploads. Try again in a minute.",
+        )
+        for ((answer, message) in answers) {
+            routes.on(SUBMIT_PATH, answer)
+            vm.submit().await()
+            assertEquals(message, vm.submissionError)
+            assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
+        }
+    }
+
+    @Test
+    fun aRefusedTag_reloadsTheTags_andDropsTheOnesTheServerNoLongerHas() {
+        scanUnknown()
+        vm.editForm { it.copy(title = "Heat") }
+        vm.toggleTag("STEELBOOK")
+        vm.toggleTag("BOX_SET")
+        attachCasePhotos()
+        routes.on(SUBMIT_PATH, errorJson(400, "invalid_edition_tag", "Unknown edition tag: BOX_SET"))
+        routes.on(TAGS_PATH, json("""[{"tag":"STEELBOOK","label":"Steelbook","group":"PACKAGING","keywords":["steelbook"]}]"""))
+
+        vm.submit().await()
+        routes.awaitRequests(TAGS_PATH, 2)
+        // The form is trimmed after the fresh list lands.
+        waitUntil { vm.tags.size == 1 && vm.form.editionTags == setOf("STEELBOOK") }
+
+        assertEquals("One of the edition tags isn’t one we know. Pick the tags again and resubmit.", vm.submissionError)
+        assertEquals(setOf("STEELBOOK"), vm.form.editionTags)
+    }
+
+    @Test
     fun aNewSubmission_clearsTheLastError() {
         scanUnknown()
         routes.on(SUBMIT_PATH, errorJson(502, "upstream_error", "Provider down"), json("""{"item":$heat}"""))
         vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
         vm.submit().await()
 
         val held = routes.hold(SUBMIT_PATH)
@@ -271,25 +513,31 @@ class BarcodeScanViewModelTest {
         scanUnknown()
         routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
         vm.editForm { it.copy(title = "Heat", year = "1996") }
+        attachCasePhotos()
         vm.submit().await()
 
         vm.backToForm()
 
         assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
         assertEquals("1996", vm.form.year)
+        assertEquals(setOf(DiscPhotoKind.FRONT, DiscPhotoKind.BACK), vm.photos.keys)
     }
 
     @Test
     fun theFormCanOnlyBeEditedWhileShowing() {
         vm.editForm { it.copy(title = "Heat") }
+        vm.setEditionName("Steelbook")
+        assertNull(vm.attachPhoto(DiscPhotoKind.FRONT, "content://front"))
         assertEquals(UnknownTitleForm(), vm.form)
+        assertTrue(vm.photos.isEmpty())
     }
 
     @Test
-    fun scanningAgain_clearsTheForm() {
+    fun scanningAgain_clearsTheFormAndPhotos() {
         scanUnknown()
         routes.on(SUBMIT_PATH, errorJson(422, "no_match", "No match"))
         vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
         vm.submit().await()
 
         vm.scanAgain()
@@ -297,6 +545,8 @@ class BarcodeScanViewModelTest {
         assertEquals(BarcodeScanPhase.Scanning, vm.phase)
         assertEquals(UnknownTitleForm(), vm.form)
         assertNull(vm.submissionError)
+        assertTrue(vm.photos.isEmpty())
+        assertNull(vm.backPhotoCheck)
     }
 
     @Test
@@ -305,6 +555,7 @@ class BarcodeScanViewModelTest {
         val held = routes.hold(SUBMIT_PATH)
         routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
         vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
         val job = vm.submit()
         routes.awaitRequests(SUBMIT_PATH, 1)
 
@@ -314,6 +565,200 @@ class BarcodeScanViewModelTest {
 
         assertFalse(vm.isOpen)
         assertEquals(BarcodeScanPhase.Scanning, vm.phase)
+    }
+
+    // MARK: Edition tags and labels
+
+    @Test
+    fun theEditionName_picksTheTagsItSuggests() {
+        scanUnknown()
+        assertEquals(listOf("STEELBOOK", "BOX_SET", "DIRECTORS_CUT", "LIMITED_EDITION"), vm.tags.map { it.tag })
+
+        vm.setEditionName("Limited Director’s Cut Steel-Book")
+
+        assertEquals(setOf("DIRECTORS_CUT", "LIMITED_EDITION", "STEELBOOK"), vm.form.editionTags)
+    }
+
+    @Test
+    fun aSuggestedTag_goesAgainWhenItsWordIsDeleted() {
+        scanUnknown()
+        vm.setEditionName("Limited Steelbook")
+        vm.setEditionName("Steelbook")
+        assertEquals(setOf("STEELBOOK"), vm.form.editionTags)
+    }
+
+    @Test
+    fun onlyWholeWords_suggestATag() {
+        scanUnknown()
+        vm.setEditionName("Unlimited")
+        assertTrue(vm.form.editionTags.isEmpty())
+    }
+
+    @Test
+    fun aTagTheUserCleared_staysCleared_asTheyKeepTyping() {
+        scanUnknown()
+        vm.setEditionName("Limited")
+        vm.toggleTag("LIMITED_EDITION")
+        vm.setEditionName("Limited Edition")
+        assertTrue(vm.form.editionTags.isEmpty())
+    }
+
+    @Test
+    fun aTagTheUserPicked_staysPicked_whateverTheName() {
+        scanUnknown()
+        vm.toggleTag("BOX_SET")
+        vm.setEditionName("Limited")
+        vm.setEditionName("")
+        assertEquals(setOf("BOX_SET"), vm.form.editionTags)
+    }
+
+    @Test
+    fun withoutTheTagList_theFormStillWorks_andTheNextScanTriesAgain() {
+        vm.close()
+        val fresh = EditionService(net.api())
+        vm = BarcodeScanViewModel(
+            BarcodeService(net.api(), net.genres), fresh, EditionTagStore(fresh), encoder, backReader, stores.genres, stores.search,
+        )
+        routes.on(TAGS_PATH, status(500))
+        vm.open().await()
+        scanUnknown()
+        vm.setEditionName("Steelbook")
+        assertTrue(vm.tags.isEmpty())
+        assertTrue(vm.form.editionTags.isEmpty())
+
+        routes.on(TAGS_PATH, json(TAGS_JSON))
+        vm.open().await()
+        assertEquals(4, vm.tags.size)
+    }
+
+    @Test
+    fun theLabelField_suggestsApprovedLabels_afterAPause() {
+        scanUnknown()
+        routes.on(LABELS_PATH, json("""{"items":[{"labelId":"l1","name":"Arrow Video"},{"labelId":"l2","name":"Arrow Academy"},{"labelId":"l3","name":"arr"}]}"""))
+
+        val job = vm.setStudioLabel("arr")
+        assertTrue("nothing is asked for while typing", routes.requestsTo(LABELS_PATH).isEmpty())
+        main.scheduler.advanceTimeBy(BarcodeScanViewModel.LABEL_DEBOUNCE_MILLIS + 1)
+        job.await()
+
+        assertEquals("arr", routes.requestsTo(LABELS_PATH).single().url.queryParameter("q"))
+        assertEquals("what's typed isn't suggested back", listOf("Arrow Video", "Arrow Academy"), vm.labelSuggestions)
+
+        vm.pickLabel("Arrow Video")
+        assertEquals("Arrow Video", vm.form.studioLabel)
+        assertTrue(vm.labelSuggestions.isEmpty())
+    }
+
+    @Test
+    fun typingOnBeforeThePause_asksOnlyForTheLatestText() {
+        scanUnknown()
+        routes.on(LABELS_PATH, json("""{"items":[{"labelId":"l1","name":"Criterion Collection"}]}"""))
+
+        val first = vm.setStudioLabel("Cr")
+        val second = vm.setStudioLabel("Crit")
+        main.scheduler.advanceTimeBy(BarcodeScanViewModel.LABEL_DEBOUNCE_MILLIS + 1)
+        second.await()
+
+        assertTrue(checkNotNull(first).isCancelled)
+        assertEquals("Crit", routes.requestsTo(LABELS_PATH).single().url.queryParameter("q"))
+        assertEquals(listOf("Criterion Collection"), vm.labelSuggestions)
+    }
+
+    @Test
+    fun aShortOrFailedLabelSearch_suggestsNothing_andTheTextStillGoes() {
+        scanUnknown()
+        assertNull(vm.setStudioLabel("A"))
+
+        routes.on(LABELS_PATH, status(500))
+        val job = vm.setStudioLabel("Some Label Nobody Has")
+        main.scheduler.advanceTimeBy(BarcodeScanViewModel.LABEL_DEBOUNCE_MILLIS + 1)
+        job.await()
+
+        assertTrue(vm.labelSuggestions.isEmpty())
+        assertEquals("Some Label Nobody Has", vm.form.studioLabel)
+    }
+
+    // MARK: Photos
+
+    @Test
+    fun aPhotoThatCantBeRead_saysSo_andIsntKept() {
+        scanUnknown()
+        encoder.unreadable += "content://broken"
+
+        vm.attachPhoto(DiscPhotoKind.FRONT, "content://broken").await()
+
+        assertEquals("Couldn't read that photo. Try another one.", vm.photoError)
+        assertTrue(vm.photos.isEmpty())
+        assertNull(vm.preparingPhoto)
+    }
+
+    @Test
+    fun theBackPhoto_isReadForTheScannedBarcode() {
+        scanUnknown()
+
+        // An EAN-13 read of the scanned UPC-A is the same barcode.
+        backReader.found = setOf("0$UPC")
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back").await()
+        assertEquals(BackPhotoCheck.MATCH, vm.backPhotoCheck)
+
+        backReader.found = setOf("5051892000000")
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back-2").await()
+        assertEquals(BackPhotoCheck.MISMATCH, vm.backPhotoCheck)
+
+        backReader.found = emptySet()
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back-3").await()
+        assertEquals(BackPhotoCheck.NOT_FOUND, vm.backPhotoCheck)
+
+        // The reader couldn't run: no warning either way.
+        backReader.found = null
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back-4").await()
+        assertNull(vm.backPhotoCheck)
+    }
+
+    @Test
+    fun theBackPhotosCheck_neverStopsTheSubmission() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        backReader.found = emptySet()
+        vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
+        assertEquals(BackPhotoCheck.NOT_FOUND, vm.backPhotoCheck)
+
+        vm.submit().await()
+
+        assertTrue(vm.phase is BarcodeScanPhase.Confirming)
+    }
+
+    @Test
+    fun removingTheBackPhoto_clearsItsCheck() {
+        scanUnknown()
+        backReader.found = emptySet()
+        vm.attachPhoto(DiscPhotoKind.BACK, "content://back").await()
+
+        vm.removePhoto(DiscPhotoKind.BACK)
+
+        assertNull(vm.backPhotoCheck)
+        assertTrue(vm.photos.isEmpty())
+    }
+
+    @Test
+    fun aRetake_replacesThePhoto() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat") }
+        attachCasePhotos()
+        vm.attachPhoto(DiscPhotoKind.FRONT, "content://front-again").await()
+
+        vm.submit().await()
+
+        assertEquals("jpeg:content://front-again", partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("front").text)
+    }
+
+    @Test
+    fun aCameraThatCantOpen_saysWhy() {
+        scanUnknown()
+        vm.photoUnavailable("Allow camera access in Settings to take the photo, or choose one from your photos.")
+        assertEquals("Allow camera access in Settings to take the photo, or choose one from your photos.", vm.photoError)
     }
 
     // MARK: Opening the title
@@ -346,6 +791,7 @@ class BarcodeScanViewModelTest {
         scanUnknown()
         routes.on(SUBMIT_PATH, json("""{"item":$peaks}"""))
         vm.editForm { it.copy(title = "Twin Peaks", mediaType = SubmissionMediaType.TV) }
+        attachCasePhotos()
         vm.submit().await()
 
         assertEquals("peaks", vm.accept()?.flyksId)
@@ -369,4 +815,48 @@ class BarcodeScanViewModelTest {
 
         assertNull(stores.search.item("heat"))
     }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "condition not met in 10 s" }
+            Thread.sleep(5)
+        }
+    }
+}
+
+/** Each photo becomes the bytes `jpeg:<uri>`, so a test can tell which photo went where. */
+private class FakePhotoEncoder : DiscPhotoEncoder {
+    val unreadable = mutableSetOf<String>()
+
+    override suspend fun encode(photoUri: String): DiscPhoto {
+        if (photoUri in unreadable) throw UnreadablePhotoException(IOException("not an image"))
+        return DiscPhoto("jpeg:$photoUri".toByteArray(), "image/jpeg", thumbnail = null)
+    }
+}
+
+/** Finds [found] on every back photo; null is a reader that couldn't run. */
+private class FakeBackPhotoReader(var found: Set<String>? = setOf(UPC)) : BackPhotoBarcodeReader {
+    override suspend fun read(photo: DiscPhoto): Set<String>? = found
+}
+
+/** One part of a multipart request, as sent. */
+private class SentPart(val contentType: String?, val fileName: String?, val bytes: ByteArray) {
+    val text: String get() = bytes.toString(Charsets.UTF_8)
+}
+
+/** [request]'s multipart parts by name, in the order sent. */
+private fun partsOf(request: RecordedRequest): Map<String, SentPart> {
+    val type = checkNotNull(request.headers["Content-Type"])
+    assertTrue(type, type.startsWith("multipart/form-data"))
+    val reader = MultipartReader(Buffer().write(checkNotNull(request.body)), type.substringAfter("boundary="))
+    val parts = LinkedHashMap<String, SentPart>()
+    while (true) {
+        val part = reader.nextPart() ?: break
+        val disposition = checkNotNull(part.headers["Content-Disposition"])
+        val name = Regex("""name="([^"]+)"""").find(disposition)!!.groupValues[1]
+        val fileName = Regex("""filename="([^"]+)"""").find(disposition)?.groupValues?.get(1)
+        parts[name] = SentPart(part.headers["Content-Type"], fileName, part.body.readByteArray())
+    }
+    return parts
 }

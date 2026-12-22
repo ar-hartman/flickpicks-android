@@ -72,7 +72,7 @@ const val REFRESH_JSON = """{"accessToken":"access-2","refreshToken":"refresh-2"
 
 fun movieJson(flyksId: String = "m1", genreIds: String = "[28]") = """
 {
-  "id": "550", "flyksId": "$flyksId", "title": "Fight Club", "overview": "…",
+  "flyksId": "$flyksId", "title": "Fight Club", "overview": "…",
   "media_type": "movie", "original_language": "en", "genre_ids": $genreIds,
   "popularity": 61.4, "release_date": "1999-10-15", "vote_average": 8.4, "vote_count": 27000,
   "posterUrl": "https://img.example/fc.jpg"
@@ -81,7 +81,7 @@ fun movieJson(flyksId: String = "m1", genreIds: String = "[28]") = """
 
 fun tvJson(flyksId: String = "t1", mediaType: String? = "tv") = """
 {
-  "id": "1399", "flyksId": "$flyksId", "name": "Game of Thrones", "overview": "…",
+  "flyksId": "$flyksId", "name": "Game of Thrones", "overview": "…",
   ${mediaType?.let { "\"media_type\": \"$it\"," } ?: "\"media_type\": \"\","}
   "original_language": "en", "genre_ids": [10765],
   "popularity": 300.1, "first_air_date": "2011-04-17", "vote_average": 8.5, "vote_count": 21000,

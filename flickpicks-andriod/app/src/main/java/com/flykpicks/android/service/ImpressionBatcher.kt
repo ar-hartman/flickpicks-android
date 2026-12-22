@@ -1,6 +1,7 @@
 package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.api.endpoints.ImpressionsRow
 import com.flykpicks.android.di.ApplicationScope
 import com.flykpicks.android.store.PerUserState
@@ -46,19 +47,23 @@ data class RowImpression(
  * until the app is next launched.
  *
  * Rows belong to whoever was signed in when they were seen, so nothing is kept while signed out
- * and a change of session drops what's waiting.
+ * and a change of account drops what's waiting. Each row also keeps the telemetry session it was
+ * seen in: one that waits past the start of a new visit (DEC-20) is still sent under its own.
  */
 @Singleton
 class ImpressionBatcher @Inject constructor(
     private val service: TelemetryService,
     private val tokenStore: TokenStore,
+    private val session: TelemetrySession,
     @ApplicationScope private val scope: CoroutineScope,
 ) : PerUserState {
 
+    private class Pending(val sessionId: String, val impression: RowImpression)
+
     // Guarded by `lock`.
     private val lock = Any()
-    private var fresh = ArrayList<RowImpression>()
-    private var retrying = emptyList<RowImpression>()
+    private var fresh = ArrayList<Pending>()
+    private var retrying = emptyList<Pending>()
     private var disabled = false
     private var timer: Job? = null
     private var generation = 0
@@ -72,7 +77,7 @@ class ImpressionBatcher @Inject constructor(
             if (fresh.size + retrying.size >= MAX_PENDING) {
                 if (retrying.isNotEmpty()) retrying = retrying.drop(1) else fresh.removeAt(0)
             }
-            fresh += impression
+            fresh += Pending(session.sessionId, impression)
             // Exactly at the threshold: the rows after it ride with that flush or the next.
             fresh.size == FLUSH_AT
         }
@@ -118,19 +123,27 @@ class ImpressionBatcher @Inject constructor(
             batch
         }
         if (firstTry.isEmpty() && secondTry.isEmpty()) return@withLock
-        try {
-            service.postImpressions((secondTry + firstTry).map { it.toRow() })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ApiError.Http) {
-            if (e.status == 404) switchOff() else keepForRetry(firstTry, ticket)
-        } catch (e: Exception) {
-            keepForRetry(firstTry, ticket)
+        val onSecondTry = secondTry.toHashSet()
+        val failed = ArrayList<Pending>()
+        // One post per session the rows were seen in, oldest first. Nearly always just one.
+        for ((sessionId, rows) in (secondTry + firstTry).groupBy { it.sessionId }) {
+            try {
+                service.postImpressions(sessionId, rows.map { it.impression.toRow() })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is ApiError.Http && e.status == 404) {
+                    switchOff()
+                    return@withLock
+                }
+                failed += rows.filterNot { it in onSecondTry }
+            }
         }
+        if (failed.isNotEmpty()) keepForRetry(failed, ticket)
     }
 
-    // Rows on their second try are dropped; a newer session's rows aren't mixed with these.
-    private fun keepForRetry(rows: List<RowImpression>, ticket: Int) {
+    // Rows on their second try are dropped; a newer account's rows aren't mixed with these.
+    private fun keepForRetry(rows: List<Pending>, ticket: Int) {
         synchronized(lock) {
             if (ticket != generation) return
             val room = (MAX_PENDING - fresh.size).coerceAtLeast(0)

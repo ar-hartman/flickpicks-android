@@ -48,7 +48,7 @@ class ServiceErrorMappingTest {
     @Test
     fun mfaDisable_mapsTheServersCodes() {
         val security = SecurityService(net.api())
-        server.enqueue(mfaRejection(401, "invalid_password"))
+        server.enqueue(mfaRejection(400, "invalid_password"))
         assertEquals(MFAError.DisableWrongPassword, failure { security.disable(MFAMethod.TOTP, "pw") })
         val request = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/base/v1/users/me/mfa/totp/disable", request.url.encodedPath)
@@ -74,7 +74,7 @@ class ServiceErrorMappingTest {
         server.enqueue(rateLimitedJson("rate_limited"))
         assertEquals(MFAError.SmsSendLimited(deadline), failure { security.enrollSMS("+1 555 123 4567") })
 
-        server.enqueue(mfaRejection(401, "invalid_code"))
+        server.enqueue(mfaRejection(400, "invalid_code"))
         assertEquals(MFAError.InvalidCode, failure { security.verifySMS("v1", "000000") })
         server.enqueue(mfaRejection(410, "verification_expired"))
         assertEquals(MFAError.SetupExpired, failure { security.verifySMS("v1", "123456") })
@@ -177,17 +177,17 @@ class ServiceErrorMappingTest {
         val barcode = BarcodeService(net.api(), net.genres)
         val submission = BarcodeSubmission(upc = "0123", title = "Heat", mediaType = "movie")
         server.enqueue(json("""{"code":"no_match","message":"No match"}""", 422))
-        assertEquals(BarcodeServiceError.NoTMDBMatch, failure { barcode.submitUnknownTitle(submission) })
+        assertEquals(BarcodeServiceError.NoTMDBMatch, failure { barcode.submitUnknownTitle(submission, SubmissionPhotos.NONE) })
         server.enqueue(json("""{"code":"upstream_error","message":"Down"}""", 502))
-        assertEquals(BarcodeServiceError.UpstreamUnavailable, failure { barcode.submitUnknownTitle(submission) })
+        assertEquals(BarcodeServiceError.UpstreamUnavailable, failure { barcode.submitUnknownTitle(submission, SubmissionPhotos.NONE) })
         // A bad payload is the app's fault, not the user's details: not "no match".
         server.enqueue(json("""{"code":"invalid_request","message":"title is required"}""", 400))
-        assertTrue(failure { barcode.submitUnknownTitle(submission) } is ApiError.Http)
+        assertTrue(failure { barcode.submitUnknownTitle(submission, SubmissionPhotos.NONE) } is ApiError.Http)
     }
 
     @Test
     fun library_sendsPayloadKeysAndSourceHeader() {
-        server.enqueue(json("[]"))
+        server.enqueue(json("""{"mediaItemId":"t1","title":null}"""))
         runBlocking {
             LibraryService(net.api(), net.genres).updateItem(
                 "u1",

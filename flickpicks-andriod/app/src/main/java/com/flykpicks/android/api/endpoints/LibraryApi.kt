@@ -1,5 +1,6 @@
 package com.flykpicks.android.api.endpoints
 
+import com.flykpicks.android.model.InventoryMutationResponse
 import com.flykpicks.android.model.InventoryTitleDTO
 import com.flykpicks.android.model.PaginatedResponse
 import com.squareup.moshi.JsonClass
@@ -12,7 +13,10 @@ import retrofit2.http.Query
 
 private const val LIBRARY_SOURCE = FlykSource.HEADER + ": " + FlykSource.LIBRARY_DETAIL
 
-/** Inventory endpoints. Mutations return the user's full library as a bare list. */
+/**
+ * Inventory endpoints. A mutation answers only the title it changed (DEC-40), never the library:
+ * see [InventoryMutationResponse].
+ */
 interface LibraryApi {
     /** One page of titles; pages are 1-based. The server defaults to 20 per page and caps [limit] at 100. */
     @Headers(LIBRARY_SOURCE)
@@ -21,20 +25,20 @@ interface LibraryApi {
 
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/add")
-    suspend fun addItem(@Body body: AddMediaItemToLibraryPayload): List<InventoryTitleDTO>
+    suspend fun addItem(@Body body: AddMediaItemToLibraryPayload): InventoryMutationResponse
 
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/remove")
-    suspend fun removeItem(@Body body: RemoveMediaItemPayload): List<InventoryTitleDTO>
+    suspend fun removeItem(@Body body: RemoveMediaItemPayload): InventoryMutationResponse
 
     @Headers(LIBRARY_SOURCE)
     @PUT("v1/users/inventory/media/update")
-    suspend fun updateItem(@Body body: UpdateInventoryItemPayload): List<InventoryTitleDTO>
+    suspend fun updateItem(@Body body: UpdateInventoryItemPayload): InventoryMutationResponse
 
     /** An empty [UpdateOwnedSeasonsPayload.ownedSeasons] is a 400; see the payload docs. */
     @Headers(LIBRARY_SOURCE)
     @PUT("v1/users/inventory/media/seasons")
-    suspend fun updateSeasons(@Body body: UpdateOwnedSeasonsPayload): List<InventoryTitleDTO>
+    suspend fun updateSeasons(@Body body: UpdateOwnedSeasonsPayload): InventoryMutationResponse
 }
 
 /** For TV, pass [ownedSeasons] + [selectAllSeasons]; the backend ignores both for movies. */

@@ -1,21 +1,13 @@
 package com.flykpicks.android.image
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.ImageDecoder
-import android.net.Uri
 import com.flykpicks.android.api.UserFacingError
 import com.flykpicks.android.service.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import javax.inject.Inject
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /** A picked photo, ready to upload as an avatar. */
 class EncodedAvatar(val bytes: ByteArray, val mimeType: String)
@@ -46,36 +38,7 @@ class ImageDecoderAvatarEncoder @Inject constructor(
 ) : AvatarPhotoEncoder {
 
     override suspend fun encode(photoUri: String): EncodedAvatar = withContext(io) {
-        val source = ImageDecoder.createSource(context.contentResolver, Uri.parse(photoUri))
-        val decoded = try {
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val scale = MAX_SIDE.toFloat() / max(info.size.width, info.size.height)
-                if (scale < 1f) {
-                    decoder.setTargetSize(
-                        (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                        (info.size.height * scale).roundToInt().coerceAtLeast(1),
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            // IOException for a file that's gone or not an image, SecurityException for a grant
-            // that has lapsed, IllegalArgumentException for a URI no provider serves.
-            throw UnreadablePhotoException(e)
-        }
-        val opaque = if (decoded.hasAlpha()) onWhite(decoded) else decoded
-        val out = ByteArrayOutputStream()
-        opaque.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-        EncodedAvatar(out.toByteArray(), "image/jpeg")
-    }
-
-    private fun onWhite(bitmap: Bitmap): Bitmap {
-        val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-        Canvas(flat).apply {
-            drawColor(Color.WHITE)
-            drawBitmap(bitmap, 0f, 0f, null)
-        }
-        return flat
+        EncodedAvatar(jpegBytes(decodeUpright(context, photoUri, MAX_SIDE), JPEG_QUALITY), "image/jpeg")
     }
 
     companion object {

@@ -1,6 +1,7 @@
 package com.flykpicks.android.ui.screens.security
 
 import com.flykpicks.android.testing.FIXED_NOW
+import com.flykpicks.android.testing.MFA_STATUS_PATH
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.SMS_ENROLL_PATH
 import com.flykpicks.android.testing.SMS_RESEND_PATH
@@ -13,8 +14,10 @@ import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.backupCodesJson
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.mfaRejection
+import com.flykpicks.android.testing.mfaStatusJson
 import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.securityService
+import com.flykpicks.android.testing.status
 import com.flykpicks.android.ui.components.ToastMessage
 import com.flykpicks.android.ui.components.ToastStore
 import kotlinx.coroutines.CoroutineScope
@@ -103,7 +106,7 @@ class MFASetupViewModelTest {
     @Test
     fun aWrongCode_isCleared_andTheCardStaysOnTheCode() {
         val viewModel = codeSent()
-        routes.on(SMS_VERIFY_PATH, mfaRejection(401, "invalid_code"))
+        routes.on(SMS_VERIFY_PATH, mfaRejection(400, "invalid_code"))
 
         viewModel.onSmsCodeChange("000000")
         runBlocking { viewModel.verifySmsCode().join() }
@@ -170,6 +173,41 @@ class MFASetupViewModelTest {
         runBlocking { viewModel.sendSmsCode().join() }
         assertEquals("Check the phone number, including its country code (for example +1).", viewModel.sms.errorMessage)
         assertNull(viewModel.sms.verificationId)
+    }
+
+    // MARK: Backup-code warning (CLI-02)
+
+    /** Confirming a method issues a new set, which voids the codes the user saved. */
+    @Test
+    fun withUnusedCodes_theWarningSaysTheSavedOnesStoppedWorking() {
+        routes.on(MFA_STATUS_PATH, json(mfaStatusJson("totp", backupCodesRemaining = 3)))
+        val viewModel = viewModel()
+        runBlocking { viewModel.savedCodesCheck.join() }
+        routes.on(TOTP_ENROLL_PATH, json(TOTP_SECRET_JSON))
+        routes.on(TOTP_VERIFY_PATH, json(backupCodesJson("CCCC-3333")))
+
+        runBlocking { viewModel.generateTOTP().join() }
+        viewModel.onTOTPCodeChange("654321")
+        runBlocking { viewModel.verifyTOTPCode().join() }
+
+        assertEquals(listOf("CCCC-3333"), viewModel.backupCodes)
+        assertEquals(
+            "These are shown once and cannot be viewed again. Save them before closing. " +
+                "The backup codes you saved before no longer work.",
+            viewModel.backupCodesWarning,
+        )
+    }
+
+    @Test
+    fun withNoUnusedCodes_orNoStatus_theWarningSaysOnlyThatTheyAreShownOnce() {
+        routes.on(MFA_STATUS_PATH, json(mfaStatusJson(backupCodesRemaining = null)), json(mfaStatusJson("totp", backupCodesRemaining = 0)), status(500))
+
+        repeat(3) {
+            val viewModel = viewModel()
+            runBlocking { viewModel.savedCodesCheck.join() }
+            assertEquals(MFASetupViewModel.SHOWN_ONCE, viewModel.backupCodesWarning)
+        }
+        assertEquals(3, routes.requestsTo(MFA_STATUS_PATH).size)
     }
 
     // MARK: Authenticator

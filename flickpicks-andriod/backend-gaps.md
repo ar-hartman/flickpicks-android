@@ -17,7 +17,7 @@
 | # | Pri | Gap | Acts | Tracked in | Android today |
 |---|---|---|---|---|---|
 | **A. Backend changes the Android app has to follow** ||||||
-| [B1](#b1) | Soon | `/v1/media/poster` is gone; `posterUrl` is now an absolute CDN URL or null | Android | DEP-24 | Still calls the old route (H1) |
+| [B1](#b1) | Soon | `/v1/media/poster` is gone; `posterUrl` is now an absolute CDN URL or null | Android | DEP-24 | Fixed 2026-12-21 (H1, with CLI-24) |
 | [B2](#b2) | Soon | Some errors aren't the standard envelope; Android shows the raw body as the message | Both | DEP-31, DEP-12 | Shows raw JSON (H2) |
 | [B3](#b3) | Launch | The planned marketplace switch; no client can list or buy anyway | Decision | DEP-07 | Rows hidden: their flags default off |
 | [B4](#b4) | Soon | A 429 shows developer text; a rejected password on reset reads as a bad link | Both | DEP-19, 20, 22 | Wrong messages (H3, H4) |
@@ -81,6 +81,8 @@ DEP-24 (2026-10-17) copies posters into S3 behind CloudFront. A catalog item's `
 **Android today:** `image/PosterLoading.kt` `posterRequestUrl` resolves an absolute `posterUrl` correctly, but when `posterUrl` is null it falls back to `v1/media/poster?flyksId=…`. That now 404s, and `PosterNetworkClient` treats 404 as "pending": it retries at 2, 4 and 8 s, then the UI tries once more after 30 s. So every title without a poster costs several wasted requests each time it's shown. A 403 isn't in the pending codes, so it fails to the placeholder, which is what the backend asks for.
 
 **Android fix (H1):** drop the fallback (null `posterUrl` = placeholder), drop 404 from `POSTER_PENDING_CODES`, remove the dead `/media/poster` skip in `TelemetryInterceptor`, and update the tests and the G25 note in ios-gaps.md (the fix there is moot now). The CDN already gets neither the token nor the telemetry headers: the image client's `TelemetryInterceptor` and `AuthInterceptor` only add them on the API's origin (`ApiClient.imageClient`). **Nothing needed from the backend.** iOS needs the same change; DEP-24 already flags it as breaking for iOS.
+
+**Done 2026-12-21 in both apps (H1, with the backend's CLI-24):** posters and the detail backdrop load only from `posterUrl` and `backdropUrl`, and a null one shows the placeholder with no request. `PosterLoading.kt` is replaced by `image/CatalogImages.kt`: since DEC-13, a 403 is asked again after 1, 2 and 4 s, then on the next appearance (CAT-10), and nothing else is retried. The `/media/poster` skip is gone from `TelemetryInterceptor` (and from iOS's `APIClient`). The G25 note in ios-gaps.md is marked moot.
 
 ### B2
 **Some errors aren't the standard envelope, and Android shows the raw body as the message.** *(verified)*
@@ -205,7 +207,7 @@ DEP-07 (P0) puts listings, orders, payment methods, membership, disputes and the
 **Barcode release facts:** the first submitter's format, edition, distributor and season coverage stick for that barcode, and only an admin can change them (§8). Both apps send Blu-Ray unless the user changes it (G49). Edition text is narrowed to `MediaEditionType`; anything unknown becomes `OTHER`.
 
 ### B30
-**Order 409s have no codes, so clients match message wording** (G12). *(verified)* The MFA half of G12 is fixed: disable answers `409 last_method_cannot_disable` or `401 invalid_password` (MFA-10), and Android branches on those codes (`SecurityService`). Order creation still throws `ConflictException` with only a message, seven different ones, all with the code `conflict`, and `OrderError.map409` matches substrings as iOS does. With today's messages, "This listing is not available for purchase" (or "for rental") falls through to "This listing has been sold or removed" instead of "doesn't support that order type". Low stakes for Android, since no screen creates orders (B3). Ask for a `code` per case before checkout is built.
+**Order 409s have no codes, so clients match message wording** (G12). *(verified)* The MFA half of G12 is fixed: disable answers `409 last_method_cannot_disable` or `400 invalid_password` (MFA-10; a 401 until DEC-25, 2026-10-31), and Android branches on those codes (`SecurityService`). Order creation still throws `ConflictException` with only a message, seven different ones, all with the code `conflict`, and `OrderError.map409` matches substrings as iOS does. With today's messages, "This listing is not available for purchase" (or "for rental") falls through to "This listing has been sold or removed" instead of "doesn't support that order type". Low stakes for Android, since no screen creates orders (B3). Ask for a `code` per case before checkout is built.
 
 ### B31
 **Admin views don't report the email MFA factor** (§8): an email-only account looks unprotected in the security panel.
@@ -278,7 +280,7 @@ Tracked in the Android repo's `IMPLEMENTATION_PLAN.md`, under "Backend follow-up
 
 | # | For | Change | Backend |
 |---|---|---|---|
-| H1 | B1 | Load posters only from `posterUrl`; a null `posterUrl` shows the placeholder, with no request. Stop treating 404 as "still being generated" (it retried at 2, 4, 8 and 30 s). Remove the `/media/poster` exception in `TelemetryInterceptor`. A CDN 403 for a poster not copied yet already shows the placeholder and loads next time, as DEP-24 asks. | Nothing |
+| H1 | B1 | Load posters only from `posterUrl`; a null `posterUrl` shows the placeholder, with no request. Stop treating 404 as "still being generated" (it retried at 2, 4, 8 and 30 s). Remove the `/media/poster` exception in `TelemetryInterceptor`. A CDN 403 for a poster not copied yet already shows the placeholder and loads next time, as DEP-24 asks. *Done 2026-12-21 with CLI-24; since DEC-13 a 403 is also retried after 1, 2 and 4 s (CAT-10).* | Nothing |
 | H2 | B2 | Never show a response body that isn't the envelope as the error message; fall back to wording chosen by status. Fixes the Devices screen, and covers the load balancer's 403 and Tomcat's HTML pages. | Nothing (B2's backend fix helps iOS) |
 | H3 | B4 | Lost-password reset: a 400 that carries a `code` shows the server's message (too short, too long, breached), and the user picks another password with the same link. Check the 128-character maximum before sending. "Missing recovery token — please restart" stays for the bare `recovery_token_required`. | Nothing |
 | H4 | B4 | A 429 outside the sign-in screens shows the app's own wording, not the server's message. Search and the Discover rows today show "Too many requests. search allows 60 a minute; …". | Nothing (B4's backend fix helps iOS) |

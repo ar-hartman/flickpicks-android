@@ -65,6 +65,10 @@ sealed class NavRoutes(val route: String) {
     }
     data object SellerDashboard : NavRoutes("profile/seller_dashboard")
     data object CollectionInsights : NavRoutes("profile/collection_insights")
+    /** A catalog title opened from the Profile tab, such as a theme's missing title (CLI-38). */
+    data object ProfileTitleDetail : NavRoutes("profile/title/{$ARG_FLYKS_ID}/{$ARG_SOURCE}") {
+        fun build(flyksId: String, source: String) = "profile/title/${flyksId.encoded()}/${source.encoded()}"
+    }
     data object HelpSupport : NavRoutes("profile/help_support")
 
     companion object {

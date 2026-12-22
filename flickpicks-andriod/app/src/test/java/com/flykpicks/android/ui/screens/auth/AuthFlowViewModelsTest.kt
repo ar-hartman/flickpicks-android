@@ -24,6 +24,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.time.Duration
+import java.time.ZoneId
+import java.util.Locale
 
 /** Registration, password recovery and the MFA reset request, against the production stack. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -72,12 +74,27 @@ class AuthFlowViewModelsTest {
     }
 
     @Test
+    fun register_sendsTheDevicesLocaleAndTimezone() {
+        // The server's region breakdown reads these two, and only at registration (DEC-28).
+        routes.on("v1/users/register", json("""{"message":"Check your inbox."}""", 202))
+
+        registration().register().await()
+
+        val request = routes.requestsTo("v1/users/register").single()
+        assertEquals(Locale.getDefault().toLanguageTag(), request.headers["X-Flyk-Locale"])
+        assertEquals(ZoneId.systemDefault().id, request.headers["X-Flyk-Timezone"])
+    }
+
+    @Test
     fun register_withAnInvalidForm_sendsNothing() {
         val badEmail = registration().apply { email = "ada@example" }
+        // The server's rule: ASCII only, and no empty label (CLI-41).
+        val accented = registration().apply { email = "adä@example.com" }
+        val emptyLabel = registration().apply { email = "ada@example..com" }
         val shortPassword = registration().apply { password = "short"; confirmPassword = "short" }
         val mismatch = registration().apply { confirmPassword = "different!" }
 
-        listOf(badEmail, shortPassword, mismatch).forEach {
+        listOf(badEmail, accented, emptyLabel, shortPassword, mismatch).forEach {
             assertFalse(it.isFormValid)
             it.register().await()
         }
@@ -94,6 +111,65 @@ class AuthFlowViewModelsTest {
 
         assertNull(vm.registeredEmail)
         assertEquals("That email domain isn't accepted.", vm.generalError)
+    }
+
+    /* AUTH-21: its own code, so it goes on the email field and not the banner. */
+    @Test
+    fun register_domainThatDoesNotExist_showsUnderTheEmailField() {
+        routes.on(
+            "v1/users/register",
+            errorJson(400, "email_domain_not_found", "The domain example.con doesn't exist. Check the spelling after the @."),
+        )
+        val vm = registration().apply { email = "ada@example.con" }
+
+        vm.register().await()
+
+        assertNull(vm.registeredEmail)
+        assertNull(vm.generalError)
+        assertEquals("The domain example.con doesn't exist. Check the spelling after the @.", vm.emailError)
+    }
+
+    @Test
+    fun leavingTheEmailField_explainsAMalformedAddress_andEditingClearsIt() {
+        val vm = registration()
+        vm.onEmailChange("ada@example")
+
+        vm.emailFieldLeft()
+        assertEquals("Enter a full email address, like name@example.com.", vm.emailError)
+        assertNull(vm.emailSuggestion)
+
+        vm.onEmailChange("ada@example.com")
+        assertNull(vm.emailError)
+    }
+
+    @Test
+    fun leavingTheEmailField_offersTheLikelyFix_whichDoesNotBlockSending() {
+        routes.on("v1/users/register", json("""{"message":"Check your inbox."}""", 202))
+        val vm = registration()
+        vm.onEmailChange("Ada@gmial.com")
+
+        vm.emailFieldLeft()
+        assertEquals("Ada@gmail.com", vm.emailSuggestion)
+        assertTrue(vm.isFormValid)
+
+        vm.acceptEmailSuggestion()
+        assertEquals("Ada@gmail.com", vm.email)
+        assertNull(vm.emailSuggestion)
+
+        vm.register().await()
+        assertEquals("ada@gmail.com", vm.registeredEmail)
+    }
+
+    @Test
+    fun leavingAnEmptyOrWellKnownEmail_saysNothing() {
+        val vm = registration()
+        vm.onEmailChange("  ")
+        vm.emailFieldLeft()
+        vm.onEmailChange("ada@gmail.com")
+        vm.emailFieldLeft()
+
+        assertNull(vm.emailError)
+        assertNull(vm.emailSuggestion)
     }
 
     @Test

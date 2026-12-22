@@ -8,9 +8,15 @@ import com.squareup.moshi.JsonClass
 
 // MARK: Inventory (EP-039–043)
 
+/**
+ * A release's edition, or a copy's override of it. Since DEC-45 (2026-12-13) an edition has a
+ * free-text [editionName] and any number of [editionTags] (`EditionTag` names, labelled by
+ * EP-093) instead of one `editionType`.
+ */
 @JsonClass(generateAdapter = true)
 data class EditionDTO(
-    val editionType: String?,
+    val editionName: String? = null,
+    val editionTags: List<String>? = null,
     val studioLabel: String?,
     val regionCode: String?,
     val discCount: Int?,
@@ -45,26 +51,25 @@ data class InventoryCopyDTO(
 /**
  * One object per owned title. Movie vs. TV is distinguished by [mediaType]; movie-only and
  * TV-only fields are optional.
+ *
+ * Since CLI-16 (2026-12-21) the server no longer sends `id`, `poster_path`, `backdrop_path`,
+ * `adult`, `date_created` or `date_refreshed`. A copy's id is its unit's `mediaInventoryItemId`,
+ * the title's is [mediaItemId], and images load from [posterUrl] and [backdropUrl].
  */
 @JsonClass(generateAdapter = true)
 data class InventoryTitleDTO(
-    /** Numeric internal id — distinct from [mediaItemId]. */
-    val id: Int,
     /** Catalog title id, equivalent to `flyksId` in search results. */
     val mediaItemId: String,
     @Json(name = "media_type") val mediaType: String,
     val overview: String?,
-    @Json(name = "poster_path") val posterPath: String?,
-    @Json(name = "backdrop_path") val backdropPath: String?,
     val posterUrl: String?,
-    val adult: Boolean,
+    /** The detail screen's backdrop: an absolute CDN URL, null when the provider has none. */
+    val backdropUrl: String? = null,
     @Json(name = "original_language") val originalLanguage: String?,
     @Json(name = "genre_ids") val genreIds: List<Int>,
     val popularity: Double,
     @Json(name = "vote_average") val voteAverage: Double,
     @Json(name = "vote_count") val voteCount: Int,
-    @Json(name = "date_created") val dateCreated: String?,
-    @Json(name = "date_refreshed") val dateRefreshed: String?,
     val copies: List<InventoryCopyDTO>,
     // Movie-only
     val title: String?,
@@ -85,6 +90,18 @@ data class InventoryTitleDTO(
         get() = (if (isMovie) releaseDate else firstAirDate)?.take(4)?.toIntOrNull() ?: 0
 }
 
+/**
+ * What every inventory mutation answers (DEC-40): the one title the change touched, with every
+ * copy the user still owns of it. [title] is null, and sent as null, once no copy is left, which
+ * only a removal does. Nothing else in the library changed.
+ */
+@JsonClass(generateAdapter = true)
+data class InventoryMutationResponse(
+    /** The title the change touched, also when [title] is null. */
+    val mediaItemId: String,
+    val title: InventoryTitleDTO?,
+)
+
 // MARK: TV seasons (EP-032) — GET /v1/media/tv/{flyksId}/seasons, bare array
 
 @JsonClass(generateAdapter = true)
@@ -98,9 +115,9 @@ data class SeasonSummaryDTO(
 
 // MARK: Search / recommendations (EP-029, EP-033–038)
 
+/** No `id` on the wire since CLI-16: [flyksId] is the title's only id (CLI-37). */
 @JsonClass(generateAdapter = true)
 data class MediaMovieItemDTO(
-    val id: String,
     val flyksId: String,
     val title: String,
     val overview: String,
@@ -112,11 +129,12 @@ data class MediaMovieItemDTO(
     @Json(name = "vote_average") val voteAverage: Double,
     @Json(name = "vote_count") val voteCount: Int,
     val posterUrl: String?,
+    /** The detail screen's backdrop: an absolute CDN URL, null when the provider has none. */
+    val backdropUrl: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
 data class MediaTVItemDTO(
-    val id: String,
     val flyksId: String,
     val name: String,
     val overview: String,
@@ -128,4 +146,6 @@ data class MediaTVItemDTO(
     @Json(name = "vote_average") val voteAverage: Double,
     @Json(name = "vote_count") val voteCount: Int,
     val posterUrl: String?,
+    /** As on [MediaMovieItemDTO]. */
+    val backdropUrl: String? = null,
 )

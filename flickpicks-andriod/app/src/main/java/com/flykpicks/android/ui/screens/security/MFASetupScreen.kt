@@ -76,7 +76,7 @@ fun MFASetupScreen(viewModel: MFASetupViewModel, onBack: () -> Unit) {
     )
 
     viewModel.backupCodes?.let {
-        BackupCodesDialog(it, "These are shown once and cannot be viewed again. Save them before closing.", onDone = viewModel::finish)
+        BackupCodesDialog(it, viewModel.backupCodesWarning, onDone = viewModel::finish)
     }
 }
 

@@ -20,7 +20,7 @@ import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryListJson
+import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.mediaListJson
 import com.flykpicks.android.testing.movieItemJson
 import com.flykpicks.android.testing.path
@@ -213,7 +213,7 @@ class RecommendationsStoreTest {
     fun aLibraryChange_reloadsTheBecauseYouOwnItRows_only() {
         loaded()
         answerEveryRow(mapOf(INVENTORY_MOVIES to mediaListJson(movieItemJson("m7", "Thief"))))
-        routes.on(LIBRARY_ADD_PATH, json(libraryListJson(heatJson())))
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson()))
 
         runBlocking { stores.library.addFromSearchItem(heat, MediaFormat.DVD, ItemCondition.GOOD) }
         eventually { titles(INVENTORY_MOVIES) == listOf("Thief") }

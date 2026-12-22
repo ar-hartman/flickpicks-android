@@ -112,7 +112,6 @@ data class AddToLibraryState(
 fun AddToLibrarySheet(
     title: String,
     posterUrl: String?,
-    flyksId: String,
     state: AddToLibraryState,
     seasons: List<SeasonSummaryDTO>,
     seasonsLoading: Boolean,
@@ -121,7 +120,7 @@ fun AddToLibrarySheet(
     onCancel: () -> Unit,
 ) {
     GroupedSheet(isBusy = state.isSaving, onDismiss = onCancel) {
-        AddToLibraryContent(title, posterUrl, flyksId, state, seasons, seasonsLoading, onEdit, onSave, onCancel)
+        AddToLibraryContent(title, posterUrl, state, seasons, seasonsLoading, onEdit, onSave, onCancel)
     }
 }
 
@@ -129,7 +128,6 @@ fun AddToLibrarySheet(
 internal fun AddToLibraryContent(
     title: String,
     posterUrl: String?,
-    flyksId: String?,
     state: AddToLibraryState,
     seasons: List<SeasonSummaryDTO>,
     seasonsLoading: Boolean,
@@ -147,7 +145,7 @@ internal fun AddToLibraryContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SheetTopBar("Add to Inventory", onCancel, enabled)
-        SheetTitleCard(title, posterUrl, flyksId, subtitle = "Choose details for your copy")
+        SheetTitleCard(title, posterUrl, subtitle = "Choose details for your copy")
 
         if (!state.isTV || state.allSeasons) {
             Column(
@@ -358,7 +356,7 @@ private fun AddToLibraryPickingPreview() {
         Column {
             Spacer(Modifier.size(12.dp))
             AddToLibraryContent(
-                title = "Twin Peaks", posterUrl = null, flyksId = null,
+                title = "Twin Peaks", posterUrl = null,
                 state = AddToLibraryState(isTV = true, allSeasons = false, selectedSeasons = setOf(1, 3)),
                 seasons = PreviewSeasons, seasonsLoading = false, onEdit = {}, onSave = {}, onCancel = {},
             )
@@ -373,7 +371,7 @@ private fun AddToLibraryConfirmedPreview() {
         Column {
             Spacer(Modifier.size(12.dp))
             AddToLibraryContent(
-                title = "Twin Peaks", posterUrl = null, flyksId = null,
+                title = "Twin Peaks", posterUrl = null,
                 state = AddToLibraryState(
                     isTV = true, allSeasons = false, selectedSeasons = setOf(1, 3), seasonsConfirmed = true,
                     seasonFormats = mapOf(3 to MediaFormat.DVD), errorMessage = "Added Season 1. No internet connection. Check your connection and try again.",

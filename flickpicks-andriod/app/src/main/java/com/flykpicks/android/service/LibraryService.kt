@@ -7,14 +7,20 @@ import com.flykpicks.android.api.endpoints.UpdateInventoryItemPayload
 import com.flykpicks.android.api.endpoints.UpdateOwnedSeasonsPayload
 import com.flykpicks.android.model.InventoryTitleDTO
 import com.flykpicks.android.model.LibraryItemImpl
+import com.flykpicks.android.model.LibraryTitleChange
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.toLibraryItems
+import com.flykpicks.android.model.toTitleChange
 import com.flykpicks.android.util.GenreTranslator
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** The user's library. Every call returns the whole library, flattened to one item per unit. */
+/**
+ * The user's library, flattened to one item per unit. [fetchLibrary] reads all of it; a change
+ * answers only the title it touched (DEC-40), as a [LibraryTitleChange] to apply to the library
+ * the app holds.
+ */
 @Singleton
 class LibraryService @Inject constructor(
     private val api: LibraryApi,
@@ -44,20 +50,20 @@ class LibraryService @Inject constructor(
         condition: ItemCondition,
         ownedSeasons: List<Int>? = null,
         selectAllSeasons: Boolean = true,
-    ): List<LibraryItemImpl> = api.addItem(
+    ): LibraryTitleChange = api.addItem(
         AddMediaItemToLibraryPayload(flyksId, format.raw, condition.raw, ownedSeasons, selectAllSeasons),
-    ).flatten()
+    ).toTitleChange(genres)
 
     /** [inventoryItemId] is [LibraryItemImpl.id] (per unit), not the title id. */
-    suspend fun removeItem(inventoryItemId: String): List<LibraryItemImpl> =
-        api.removeItem(RemoveMediaItemPayload(inventoryItemId)).flatten()
+    suspend fun removeItem(inventoryItemId: String): LibraryTitleChange =
+        api.removeItem(RemoveMediaItemPayload(inventoryItemId)).toTitleChange(genres)
 
     suspend fun updateItem(
         inventoryItemId: String,
         format: MediaFormat,
         condition: ItemCondition,
-    ): List<LibraryItemImpl> =
-        api.updateItem(UpdateInventoryItemPayload(inventoryItemId, format.raw, condition.raw)).flatten()
+    ): LibraryTitleChange =
+        api.updateItem(UpdateInventoryItemPayload(inventoryItemId, format.raw, condition.raw)).toTitleChange(genres)
 
     /**
      * Never pass an empty [ownedSeasons] (400): remove the unit instead, or pass
@@ -67,12 +73,12 @@ class LibraryService @Inject constructor(
         inventoryItemId: String,
         ownedSeasons: List<Int>?,
         selectAllSeasons: Boolean,
-    ): List<LibraryItemImpl> {
+    ): LibraryTitleChange {
         require(ownedSeasons == null || ownedSeasons.isNotEmpty()) {
             "Empty ownedSeasons is rejected by the server; remove the item or select all seasons"
         }
         return api.updateSeasons(UpdateOwnedSeasonsPayload(inventoryItemId, ownedSeasons, selectAllSeasons))
-            .flatten()
+            .toTitleChange(genres)
     }
 
     private fun List<InventoryTitleDTO>.flatten(): List<LibraryItemImpl> = flatMap { it.toLibraryItems(genres) }

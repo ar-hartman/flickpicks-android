@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -45,11 +46,13 @@ import com.flykpicks.android.ui.components.DecoTextField
 import com.flykpicks.android.ui.components.DecoTextLink
 import com.flykpicks.android.ui.components.ErrorBanner
 import com.flykpicks.android.ui.components.InfoBanner
+import com.flykpicks.android.ui.components.InlineError
 import com.flykpicks.android.ui.components.OrDivider
 import com.flykpicks.android.ui.components.rememberSecondsUntil
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.SerifFamily
+import com.flykpicks.android.util.EmailAddressCheck
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -68,6 +71,7 @@ class RegistrationViewModel @Inject constructor(
     private val authService: AuthService,
     private val clock: Clock,
 ) : ViewModel() {
+    /** Set through [onEmailChange] from the form, which also clears the field's messages. */
     var email by mutableStateOf("")
     var password by mutableStateOf("")
     var confirmPassword by mutableStateOf("")
@@ -75,6 +79,13 @@ class RegistrationViewModel @Inject constructor(
     var isSubmitting by mutableStateOf(false)
         private set
     var generalError by mutableStateOf<String?>(null)
+        private set
+
+    /** Under the email field: a malformed address once the field is left, or the server's no-such-domain. */
+    var emailError by mutableStateOf<String?>(null)
+        private set
+    /** "Did you mean …?" for a likely typo (CLI-41). An offer only: the form still sends what was typed. */
+    var emailSuggestion by mutableStateOf<String?>(null)
         private set
     var rateLimitedUntil by mutableStateOf<Instant?>(null)
         private set
@@ -94,9 +105,29 @@ class RegistrationViewModel @Inject constructor(
     var resendBlockedUntil by mutableStateOf<Instant?>(null)
         private set
 
-    /** Loose check; the server is the source of truth (iOS uses the same pattern). */
+    /** The server's address rule (iOS checks the same); the server still decides whether the domain exists. */
     val isFormValid: Boolean
-        get() = EMAIL_PATTERN.matches(email.trim()) && password.length >= MIN_PASSWORD && confirmPassword == password
+        get() = EmailAddressCheck.isWellFormed(email) && password.length >= MIN_PASSWORD && confirmPassword == password
+
+    fun onEmailChange(value: String) {
+        email = value
+        emailError = null
+        emailSuggestion = null
+    }
+
+    /** The email field lost focus: say what's wrong with the address, or offer the likely fix. */
+    fun emailFieldLeft() {
+        if (email.isBlank()) return
+        if (!EmailAddressCheck.isWellFormed(email)) {
+            emailError = "Enter a full email address, like name@example.com."
+        } else {
+            emailSuggestion = EmailAddressCheck.suggestion(email)
+        }
+    }
+
+    fun acceptEmailSuggestion() {
+        emailSuggestion?.let(::onEmailChange)
+    }
 
     private fun isBlocked(until: Instant?) = until != null && until.isAfter(clock.instant())
 
@@ -111,6 +142,8 @@ class RegistrationViewModel @Inject constructor(
             registeredMessage = response.message
         } catch (e: CancellationException) {
             throw e
+        } catch (e: AuthError.EmailDomainNotFound) {
+            emailError = e.userMessage
         } catch (e: AuthError.InvalidInput) {
             // Bad format, short password, or a rejected domain; the server message is for display.
             generalError = e.serverMessage ?: "Please check your input and try again."
@@ -146,7 +179,6 @@ class RegistrationViewModel @Inject constructor(
 
     companion object {
         const val MIN_PASSWORD = 8
-        private val EMAIL_PATTERN = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]+$""")
     }
 }
 
@@ -173,6 +205,8 @@ private fun RegistrationForm(viewModel: RegistrationViewModel, onSignIn: () -> U
         }
     }
     LaunchedEffect(Unit) { emailFocus.requestFocus() }
+    // The address is checked when the field is left, not while it is still being typed.
+    var emailHadFocus by remember { mutableStateOf(false) }
 
     DecoSectionHeader(
         "Create Your Account",
@@ -180,16 +214,27 @@ private fun RegistrationForm(viewModel: RegistrationViewModel, onSignIn: () -> U
         subtitle = "Track your collection and sync across devices.",
     )
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        DecoTextField(
-            value = viewModel.email,
-            onValueChange = { viewModel.email = it },
-            placeholder = "Email",
-            modifier = Modifier.fillMaxWidth(),
-            leadingIcon = Icons.Outlined.Email,
-            keyboardType = KeyboardType.Email,
-            contentType = ContentType.EmailAddress + ContentType.NewUsername,
-            focusRequester = emailFocus,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DecoTextField(
+                value = viewModel.email,
+                onValueChange = viewModel::onEmailChange,
+                placeholder = "Email",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged {
+                        if (emailHadFocus && !it.hasFocus) viewModel.emailFieldLeft()
+                        emailHadFocus = it.hasFocus
+                    },
+                leadingIcon = Icons.Outlined.Email,
+                keyboardType = KeyboardType.Email,
+                contentType = ContentType.EmailAddress + ContentType.NewUsername,
+                focusRequester = emailFocus,
+            )
+            viewModel.emailError?.let { InlineError(it, Modifier.padding(start = 4.dp)) }
+            viewModel.emailSuggestion?.let {
+                DecoTextLink("Did you mean $it?", viewModel::acceptEmailSuggestion)
+            }
+        }
         DecoSecureField(
             value = viewModel.password,
             onValueChange = { viewModel.password = it },

@@ -1,5 +1,6 @@
 package com.flykpicks.android.di
 
+import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.service.AccountInsightsService
 import com.flykpicks.android.service.AddressService
 import com.flykpicks.android.service.AssetService
@@ -78,6 +79,7 @@ class DependencyGraphTest {
     @Inject lateinit var addressStore: AddressStore
     @Inject lateinit var disputeFilings: DisputeFilings
     @Inject lateinit var notificationPreferences: NotificationPreferencesStore
+    @Inject lateinit var telemetrySession: TelemetrySession
     @Inject lateinit var perUserState: Set<@JvmSuppressWildcards PerUserState>
 
     @Before
@@ -98,7 +100,10 @@ class DependencyGraphTest {
     @Test
     fun everyPerUserStore_isInTheSetThatAChangeOfSessionResets() {
         assertEquals(
-            setOf(libraryStore, recommendationsStore, searchStore, profileStore, impressionBatcher, addressStore, notificationPreferences),
+            setOf(
+                libraryStore, recommendationsStore, searchStore, profileStore, impressionBatcher, addressStore,
+                notificationPreferences, telemetrySession,
+            ),
             perUserState,
         )
     }

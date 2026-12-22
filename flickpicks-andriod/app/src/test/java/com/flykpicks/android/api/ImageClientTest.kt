@@ -42,22 +42,11 @@ class ImageClientTest {
     private fun MockWebServer.taken(): RecordedRequest = takeRequest(5, TimeUnit.SECONDS)!!
 
     @Test
-    fun apiImages_sendTheBearerToken_butNoTelemetryHeaders() {
+    fun imagesOnTheApiOrigin_sendTheBearerToken_andTheTelemetryHeaders() {
+        // No catalog image is on the API since CAT-04; anything else there is treated as an API call.
         api.enqueue(status(200))
 
-        fetch(api.url("/base/v1/media/poster?flyksId=m1"))
-
-        val request = api.taken()
-        assertEquals("Bearer access-1", request.headers[AUTHORIZATION_HEADER])
-        assertNull(request.headers[TelemetryInterceptor.SESSION_HEADER])
-        assertNull(request.headers[TelemetryInterceptor.CLIENT_TS_HEADER])
-    }
-
-    @Test
-    fun theDetailImage_carriesTheTelemetryHeaders_asTheBackendCountsItAsADetailView() {
-        api.enqueue(status(200))
-
-        fetch(api.url("/base/v1/media/detailImage?mediaID=m1"))
+        fetch(api.url("/base/v1/some/image.jpg"))
 
         val request = api.taken()
         assertEquals("Bearer access-1", request.headers[AUTHORIZATION_HEADER])
@@ -67,10 +56,11 @@ class ImageClientTest {
 
     @Test
     fun otherOrigins_neverGetTheToken_orTheSessionId_evenOnTheSameHost() {
-        // Both servers listen on the same host; only the port differs.
+        // Both servers listen on the same host; only the port differs. Posters and backdrops are
+        // all on the CDN (CLI-24).
         cdn.enqueue(status(200))
 
-        fetch(cdn.url("/posters/tt0094625.jpg"))
+        fetch(cdn.url("/backdrops/w1280/def.jpg"))
 
         val request = cdn.taken()
         assertNull(request.headers[AUTHORIZATION_HEADER])
@@ -84,7 +74,7 @@ class ImageClientTest {
         api.enqueue(json(REFRESH_JSON))
         api.enqueue(status(200))
 
-        val code = fetch(api.url("/base/v1/media/poster?flyksId=m1"))
+        val code = fetch(api.url("/base/v1/some/image.jpg"))
 
         assertEquals(200, code)
         assertEquals("Bearer access-1", api.taken().headers[AUTHORIZATION_HEADER])

@@ -8,6 +8,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.service.ImpressionBatcher
 import com.stripe.android.PaymentConfiguration
 import dagger.Lazy
@@ -22,6 +23,8 @@ class FlykPicksApp : Application(), SingletonImageLoader.Factory {
 
     @Inject lateinit var impressionBatcher: Lazy<ImpressionBatcher>
 
+    @Inject lateinit var telemetrySession: TelemetrySession
+
     override fun onCreate() {
         super.onCreate()
         if (AppConfig.stripePublishableKey.isNotBlank()) {
@@ -31,10 +34,16 @@ class FlykPicksApp : Application(), SingletonImageLoader.Factory {
         }
         // Impressions waiting when the app leaves the screen are sent then, since the process may
         // not come back (iOS flushes on `.background`). This fires after the visible screen has
-        // stopped, so the rows it was showing have been recorded.
+        // stopped, so the rows it was showing have been recorded. A long enough absence starts a
+        // new telemetry session on the way back (DEC-20).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                telemetrySession.onForeground()
+            }
+
             override fun onStop(owner: LifecycleOwner) {
                 impressionBatcher.get().flush()
+                telemetrySession.onBackground()
             }
         })
     }

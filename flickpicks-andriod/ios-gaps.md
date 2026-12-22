@@ -354,7 +354,7 @@ Severity: **High** — user-visible failure in normal use · **Medium** — wron
 ---
 
 ### G25. Poster fallback URL uses a parameter the server rejects
-- [ ] Fixed
+- [x] Fixed: moot since 2026-12-21. Both apps deleted the fallback (backend CLI-24); a title with no `posterUrl` shows the placeholder.
 
 **Where:** `Components/AsyncPosterImage.swift:16–17`
 

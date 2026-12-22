@@ -1,23 +1,17 @@
 package com.flykpicks.android.ui.screens.insights
 
-import com.flykpicks.android.model.LibraryItemImpl
-import com.flykpicks.android.model.enums.ItemCondition
-import com.flykpicks.android.model.enums.MediaFormat
-import com.flykpicks.android.model.enums.MediaType
+import com.flykpicks.android.model.profile.FranchiseProgress
+import com.flykpicks.android.model.profile.InsightsPending
+import com.flykpicks.android.model.profile.MissingTitle
+import com.flykpicks.android.model.profile.ThemeTitle
 import com.flykpicks.android.service.AccountInsightsService
-import com.flykpicks.android.service.GenreService
-import com.flykpicks.android.service.LibraryService
-import com.flykpicks.android.store.GenreStore
-import com.flykpicks.android.store.LibraryStore
-import com.flykpicks.android.testing.LIBRARY_PATH
+import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.eventually
-import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.json
-import com.flykpicks.android.testing.libraryPageJson
 import com.flykpicks.android.testing.status
-import com.flykpicks.android.testing.twinPeaksJson
 import com.flykpicks.android.ui.screens.library.formatUsd
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +32,19 @@ import org.junit.Before
 import org.junit.Test
 import java.util.Locale
 
-/** Collection Insights worked out from the library, and the Seller Dashboard against the backend's shape. */
+private const val INSIGHTS_PATH = "v1/users/me/collection/insights"
+private const val TAGS_PATH = "v1/editions/tags"
+
+/*
+ * EP-088 bodies: the backend's own records serialized by its Jackson mapper (Jackson 2 defaults,
+ * DEC-27), so nulls are written out. They cover every list, a franchise still being fetched, a
+ * rule theme, a finished label line, and UNKNOWN format and condition tokens the app has no case for.
+ */
+private const val FULL_INSIGHTS = """{"titles":7,"movies":6,"series":1,"items":9,"value":{"appraisedItems":2,"total":41.50},"formats":[{"format":"BLURAY","items":5},{"format":"DVD","items":3},{"format":"UNKNOWN","items":1}],"editions":[{"edition":"STEELBOOK","items":2},{"edition":"DIRECTORS_CUT","items":1}],"labels":[{"labelId":"lbl-criterion","label":"The Criterion Collection","items":3},{"labelId":null,"label":"Arrow Video","items":1}],"genres":[{"genre":"Science Fiction","titles":4},{"genre":"Horror","titles":2}],"decades":[{"decade":1980,"titles":2},{"decade":1990,"titles":3},{"decade":2010,"titles":2}],"franchises":[{"id":2344,"name":"The Matrix Collection","owned":2,"total":4,"complete":false,"ownedTitles":["fp-matrix","fp-reloaded"],"missing":[{"tmdbId":605,"flyksId":"fp-revolutions","title":"The Matrix Revolutions","releaseDate":"2003-11-05"},{"tmdbId":624860,"flyksId":null,"title":"The Matrix Resurrections","releaseDate":"2021-12-16"}]},{"id":1575,"name":null,"owned":1,"total":null,"complete":false,"ownedTitles":["fp-alien"],"missing":[]}],"themes":[{"themeId":"th-disney","name":"Core Disney animated films","description":"The Walt Disney Animation Studios canon","owned":2,"total":60,"complete":false,"ownedTitles":["fp-lionking","fp-aladdin"],"missing":[{"tmdbId":408,"mediaType":"movie","flyksId":"fp-snowwhite","title":"Snow White and the Seven Dwarfs","number":"1"},{"tmdbId":10895,"mediaType":"movie","flyksId":null,"title":"Pinocchio","number":"2"}]},{"themeId":"th-horror","name":"Classic horror","description":null,"owned":3,"total":null,"complete":false,"ownedTitles":["fp-alien","fp-thing","fp-halloween"],"missing":[]}],"labelLines":[{"themeId":"th-cc","name":"The Criterion Collection","description":null,"owned":3,"total":3,"complete":true,"ownedTitles":["fp-a","fp-b","fp-c"],"missing":[]}],"studios":[{"id":1,"name":"Lucasfilm Ltd.","titles":2},{"id":33,"name":null,"titles":2}],"directors":[{"name":"John Carpenter","titles":2}],"mostValuable":[{"flyksId":"fp-thing","title":"The Thing","posterUrl":"https://cdn.example/posters/thing.jpg","format":"BLURAY","condition":"LIKE_NEW","value":29.99},{"flyksId":"fp-alien","title":"Alien","posterUrl":null,"format":"UNKNOWN","condition":"UNKNOWN","value":11.51}],"pending":{"titles":1,"franchises":1}}"""
+
+private const val EMPTY_INSIGHTS = """{"titles":0,"movies":0,"series":0,"items":0,"value":{"appraisedItems":0,"total":null},"formats":[],"editions":[],"labels":[],"genres":[],"decades":[],"franchises":[],"themes":[],"labelLines":[],"studios":[],"directors":[],"mostValuable":[],"pending":{"titles":0,"franchises":0}}"""
+
+/** Collection Insights against EP-088's shape (CLI-38), and the Seller Dashboard against the backend's. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class InsightsTest {
 
@@ -61,111 +67,152 @@ class InsightsTest {
         Dispatchers.resetMain()
     }
 
-    private fun item(
-        id: String,
-        title: String = "Heat",
-        titleId: String = title.lowercase(),
-        genre: String = "Crime • Drama",
-        format: MediaFormat = MediaFormat.BLURAY,
-        condition: ItemCondition = ItemCondition.GOOD,
-        value: Double = 10.0,
-        appraised: Boolean = true,
-    ) = LibraryItemImpl(
-        id = id, titleId = titleId, title = title, mediaType = MediaType.FILM, year = 1995, genre = genre, posterUrl = null,
-        season = null, ownedSeasons = null, format = format, condition = condition, appraisalValue = value,
-        appraisalSource = if (appraised) "EBAY" else "DEFAULT", dateAdded = null, overview = "",
-    )
+    private fun viewModel(): CollectionInsightsViewModel {
+        val editions = EditionService(net.api())
+        return CollectionInsightsViewModel(AccountInsightsService(net.api()), EditionTagStore(editions))
+    }
 
-    // MARK: Working out the insights
+    // MARK: Collection insights (CLI-38): EP-088's shape, from the server
 
     @Test
-    fun theTotal_countsOnlyRealAppraisals() {
-        val insights = collectionInsights(listOf(item("a", value = 40.0), item("b", value = 12.5, appraised = false), item("c", value = 2.5)))
+    fun theScreen_readsTheServersBody() {
+        routes.on(INSIGHTS_PATH, json(FULL_INSIGHTS))
+        routes.on(TAGS_PATH, json("""[{"tag":"STEELBOOK","label":"Steelbook","group":"PACKAGING","keywords":["steelbook"]}]"""))
 
-        assertEquals(3, insights.totalItems)
-        assertEquals(2, insights.appraisedItems)
-        assertEquals(42.5, checkNotNull(insights.totalValue), 0.0)
+        val vm = viewModel()
+        eventually { !vm.isLoading && vm.editionLabels.isNotEmpty() }
+        val insights = checkNotNull(vm.insights)
+
+        assertNull(vm.errorMessage)
+        assertEquals(listOf(7, 6, 1, 9), listOf(insights.titles, insights.movies, insights.series, insights.items))
+        assertEquals(41.5, checkNotNull(insights.value.total), 0.0)
+        assertEquals(listOf("BLURAY", "DVD", "UNKNOWN"), insights.formats.map { it.format })
+        assertEquals(listOf("lbl-criterion", null), insights.labels.map { it.labelId })
+        assertEquals(listOf(1980, 1990, 2010), insights.decades.map { it.decade })
+        assertEquals(1, insights.pending.franchises)
+
+        val matrix = insights.franchises[0]
+        assertEquals(4, matrix.total)
+        assertEquals(listOf("fp-revolutions", null), matrix.missing.map { it.flyksId })
+        assertNull(insights.franchises[1].name)
+        assertNull(insights.franchises[1].total)
+
+        val disney = insights.themes[0]
+        assertEquals(60, disney.total)
+        assertEquals(listOf("1", "2"), disney.missing.map { it.number })
+        assertNull(insights.themes[1].total)
+        assertTrue(insights.labelLines.single().complete)
+        assertNull(insights.studios[1].name)
+        assertEquals(listOf("LIKE_NEW", "UNKNOWN"), insights.mostValuable.map { it.condition })
+        assertEquals("Steelbook", vm.editionLabels["STEELBOOK"])
     }
 
     @Test
-    fun withNoAppraisals_thereIsNoTotal_andNothingMostValuable() {
-        val insights = collectionInsights(listOf(item("a", appraised = false)))
+    fun anEmptyLibrary_hasNoValue_andNoThemes() {
+        routes.on(INSIGHTS_PATH, json(EMPTY_INSIGHTS))
 
-        assertNull(insights.totalValue)
-        assertTrue(insights.mostValuable.isEmpty())
+        val vm = viewModel()
+        eventually { !vm.isLoading }
+        val insights = checkNotNull(vm.insights)
+
+        assertEquals(0, insights.titles)
+        assertNull(insights.value.total)
+        assertTrue(insights.themes.isEmpty() && insights.labelLines.isEmpty())
+    }
+
+    /** A server without Phase 2 (2026-12-21) sends neither theme list; the rest still shows. */
+    @Test
+    fun listsLeftOut_readAsEmpty() {
+        routes.on(INSIGHTS_PATH, json("""{"titles":1,"movies":1,"series":0,"items":1,"formats":[{"format":"DVD","items":1}]}"""))
+
+        val vm = viewModel()
+        eventually { !vm.isLoading }
+        val insights = checkNotNull(vm.insights)
+
+        assertEquals(1, insights.formats.size)
+        assertTrue(insights.themes.isEmpty() && insights.franchises.isEmpty())
+        assertNull(insights.value.total)
     }
 
     @Test
-    fun formats_areCountedPerItem_mostFirst() {
-        val insights = collectionInsights(
-            listOf(item("a", format = MediaFormat.DVD), item("b", format = MediaFormat.BLURAY), item("c", format = MediaFormat.BLURAY), item("d", format = MediaFormat.VHS)),
-        )
+    fun aFailedLoad_saysWhy_andCanBeTriedAgain() {
+        routes.on(INSIGHTS_PATH, status(500))
+        val vm = viewModel()
+        eventually { !vm.isLoading }
+        assertEquals("Request failed.", vm.errorMessage)
+        assertNull(vm.insights)
+        routes.on(INSIGHTS_PATH, json(EMPTY_INSIGHTS))
 
-        assertEquals(listOf(MediaFormat.BLURAY to 2, MediaFormat.DVD to 1, MediaFormat.VHS to 1), insights.formats)
+        runBlocking { vm.load().join() }
+
+        assertNull(vm.errorMessage)
+        assertEquals(0, vm.insights?.items)
     }
 
     @Test
-    fun genres_goByEachTitlesFirstGenre_asTheLibraryRowsDo_atMostEight() {
-        val items = listOf(
-            item("a", genre = "Crime • Drama"), item("b", genre = "Crime"), item("c", genre = "Drama • Crime"), item("d", genre = "—"),
-        ) + (1..9).map { item("g$it", genre = "Genre $it") }
+    fun withoutTagLabels_editionsAreNamedFromTheTag() {
+        routes.on(INSIGHTS_PATH, json(EMPTY_INSIGHTS))
+        routes.on(TAGS_PATH, status(500))
 
-        val genres = collectionInsights(items).genres
+        val vm = viewModel()
+        eventually { !vm.isLoading && routes.requestsTo(TAGS_PATH).isNotEmpty() }
 
-        assertEquals("Crime" to 2, genres[0])
-        assertEquals("Drama" to 1, genres[1])
-        assertEquals(CollectionInsights.GENRE_LIMIT, genres.size)
-        assertEquals(
-            listOf("Unknown" to 1),
-            collectionInsights(listOf(item("d", genre = "—"))).genres,
-        )
+        assertTrue(vm.editionLabels.isEmpty())
+        assertEquals("Directors cut", InsightsText.edition("DIRECTORS_CUT", vm.editionLabels))
     }
 
     @Test
-    fun mostValuable_isOneRowPerCopy_highestFirst_atMostFive() {
-        val items = listOf(
-            item("akira-1", title = "Akira", value = 185.0), item("akira-2", title = "Akira", value = 185.0),
-            item("br", title = "Blade Runner", value = 120.0), item("cheap", title = "Cheap", value = 1.0, appraised = false),
-        ) + (1..5).map { item("x$it", title = "Title $it", value = it.toDouble()) }
-
-        val valuable = collectionInsights(items).mostValuable
-
-        assertEquals(listOf("Akira", "Blade Runner", "Title 5", "Title 4", "Title 3"), valuable.map { it.title })
+    fun tokens_theAppHasNoCaseFor_areStillNamed() {
+        assertEquals("Blu-Ray", InsightsText.format("BLURAY"))
+        assertEquals("Not sure", InsightsText.format("UNKNOWN"))
+        assertEquals("Laserdisc", InsightsText.format("LASERDISC"))
+        assertEquals("Like New", InsightsText.condition("LIKE_NEW"))
+        assertEquals("Not sure", InsightsText.condition("UNKNOWN"))
+        assertEquals("Director’s cut", InsightsText.edition("DIRECTORS_CUT", mapOf("DIRECTORS_CUT" to "Director’s cut")))
+        assertEquals("Box set", InsightsText.edition("BOX_SET", emptyMap()))
+        assertEquals("1980s", InsightsText.decade(1980))
     }
 
     @Test
-    fun estimates_showWholeDollars() {
-        assertEquals("$2,340", formatUsd(2340.4, Locale.US, wholeDollars = true))
+    fun progress_readsAsAListOrARule() {
+        assertEquals("2 of 60", InsightsText.progress(2, 60))
+        assertEquals("All 3", InsightsText.progress(3, 3))
+        assertEquals("38 titles", InsightsText.progress(38, null))
+        assertEquals("1 title", InsightsText.progress(1, null))
+        assertEquals("2 of 4", InsightsText.franchiseProgress(FranchiseProgress(1, "M", 2, 4, false)))
+        assertEquals("1 owned · counting the rest", InsightsText.franchiseProgress(FranchiseProgress(2, null, 1, null, false)))
+    }
+
+    /** The server lists 20 missing titles at most; the rest are counted, not named. */
+    @Test
+    fun theMissingTitlesNotListed_areCounted() {
+        assertEquals(38, InsightsText.unlistedMissing(owned = 2, total = 60, listed = 20))
+        assertEquals(0, InsightsText.unlistedMissing(owned = 2, total = 4, listed = 2))
+        assertEquals(0, InsightsText.unlistedMissing(owned = 3, total = null, listed = 0))
+    }
+
+    @Test
+    fun missingTitleLines() {
+        assertEquals("#1 · Snow White", InsightsText.themeTitle(ThemeTitle(408, "movie", "f", "Snow White", "1")))
+        assertEquals("Heat", InsightsText.themeTitle(ThemeTitle(1, "movie", null, "Heat", null)))
+        assertEquals("The Matrix Revolutions (2003)", InsightsText.franchiseTitle(MissingTitle(605, null, "The Matrix Revolutions", "2003-11-05")))
+        assertEquals("Untold", InsightsText.franchiseTitle(MissingTitle(2, null, "Untold", "")))
+        assertEquals("Untitled", InsightsText.franchiseTitle(MissingTitle(3, null, null, null)))
+    }
+
+    @Test
+    fun pendingNote() {
+        assertNull(InsightsText.pending(InsightsPending(0, 0)))
+        assertTrue(checkNotNull(InsightsText.pending(InsightsPending(1, 0))).contains("1 title"))
+        assertTrue(checkNotNull(InsightsText.pending(InsightsPending(0, 2))).contains("2 franchises"))
+        assertTrue(checkNotNull(InsightsText.pending(InsightsPending(3, 1))).contains("3 titles and 1 franchise"))
+    }
+
+    @Test
+    fun values_showCentsOnlyWhenThereAreSome() {
+        assertEquals("$41.50", insightsUsd(41.5, Locale.US))
+        assertEquals("$40", insightsUsd(40.0, Locale.US))
         assertEquals("$24.99", formatUsd(24.99, Locale.US))
-    }
-
-    // MARK: The insights screen
-
-    @Test
-    fun theScreen_loadsTheLibrary_whenNothingHasYet_andFollowsIt() {
-        val library = LibraryStore(LibraryService(net.api(), net.genres), GenreStore(GenreService(net.api(), net.genres)), appScope)
-        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson())))
-
-        val vm = CollectionInsightsViewModel(library)
-        eventually { vm.libraryState.value.hasLoaded }
-
-        val insights = vm.insights.value
-        assertEquals(3, insights.totalItems)
-        assertEquals(1, insights.appraisedItems)
-        assertEquals(listOf(MediaFormat.BLURAY to 2, MediaFormat.DVD to 1), insights.formats)
-        assertEquals("Heat", insights.mostValuable.single().title)
-        assertEquals("heat", insights.mostValuable.single().titleId)
-    }
-
-    @Test
-    fun theScreen_doesntLoadAgain_whenTheLibraryHasLoaded() {
-        val library = LibraryStore(LibraryService(net.api(), net.genres), GenreStore(GenreService(net.api(), net.genres)), appScope)
-        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson())))
-        runBlocking { library.load() }
-
-        CollectionInsightsViewModel(library)
-
-        assertEquals(1, routes.requestsTo(LIBRARY_PATH).size)
     }
 
     // MARK: Seller dashboard

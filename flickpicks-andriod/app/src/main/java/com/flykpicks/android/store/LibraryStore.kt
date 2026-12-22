@@ -4,6 +4,7 @@ import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.UserFacingError
 import com.flykpicks.android.di.ApplicationScope
 import com.flykpicks.android.model.LibraryItemImpl
+import com.flykpicks.android.model.LibraryTitleChange
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
@@ -61,7 +62,8 @@ sealed class LibraryRemoveError(detail: String) : Exception(detail), UserFacingE
  * Removing or editing a copy shows at once and is undone if the server refuses it. The change is
  * kept as a pending edit on top of the server's last list rather than as a saved copy of the
  * list to restore, so a load or a second change landing in between can't bring back stale data.
- * Every mutation's response is the whole library and replaces the list.
+ * A change the server accepts answers only the title it touched (DEC-40), whose copies replace
+ * that title's in the list; the rest of the list stays as the last load left it.
  *
  * Requests run in the application scope: a screen that goes away mid-request can't leave a
  * change half applied.
@@ -86,8 +88,12 @@ class LibraryStore @Inject constructor(
     private var serverItems: List<LibraryItemImpl> = emptyList()
     private var pendingEdits: List<PendingEdit> = emptyList()
 
-    /** Counts mutation responses. A load that started before the latest one holds an older list. */
-    private var serverRevision = 0
+    /**
+     * The changes the server accepted while a load was in flight, in order; null when no load is.
+     * The load may have read the library before any of them, so they are applied again on top of
+     * what it brings.
+     */
+    private var changesDuringLoad: MutableList<LibraryTitleChange>? = null
 
     /** Counts [reset]s. A result that belongs to an earlier session is dropped. */
     private var session = 0
@@ -108,10 +114,10 @@ class LibraryStore @Inject constructor(
     }
 
     private suspend fun performLoad(session: Int) {
-        val revision = synchronized(lock) {
+        synchronized(lock) {
             if (session != this.session) return
+            changesDuringLoad = mutableListOf()
             _state.update { it.copy(isLoading = true, errorMessage = null) }
-            serverRevision
         }
         val result = try {
             // Genre names are filled in as titles are mapped, so the table has to be there first.
@@ -124,10 +130,14 @@ class LibraryStore @Inject constructor(
         }
         synchronized(lock) {
             if (session != this.session) return
+            val changes = changesDuringLoad.orEmpty()
+            changesDuringLoad = null
             val error = result.exceptionOrNull()
             if (error == null) {
-                // A mutation that answered while this was in flight already brought a newer list.
-                if (revision == serverRevision) serverItems = result.getOrThrow()
+                // Applying a change the read already saw gives the same list, so this can't lose
+                // one the app made. It can undo one made on another device to the same title
+                // between that change and the read, until the next load.
+                serverItems = changes.fold(result.getOrThrow()) { items, change -> change.applyTo(items) }
                 publish { it.copy(isLoading = false, hasLoaded = true) }
             } else {
                 val message = if (error is ApiError.NetworkUnavailable) error.userMessage else LOAD_FAILED
@@ -180,6 +190,7 @@ class LibraryStore @Inject constructor(
             session++
             loadJob?.cancel()
             loadJob = null
+            changesDuringLoad = null
             serverItems = emptyList()
             pendingEdits = emptyList()
             _state.value = LibraryState()
@@ -187,10 +198,13 @@ class LibraryStore @Inject constructor(
     }
 
     /**
-     * Sends [request], whose result is the whole library. [edit], if any, is shown while the
-     * request is in flight; dropping it on failure is the rollback.
+     * Sends [request], whose result is the one title it changed. [edit], if any, is shown while
+     * the request is in flight; dropping it on failure is the rollback.
+     *
+     * The answer isn't the library, so it doesn't make the library loaded or clear a failed
+     * load's message: a change made before the first load leaves only that title in [state].
      */
-    private suspend fun mutate(edit: PendingEdit?, request: suspend () -> List<LibraryItemImpl>) {
+    private suspend fun mutate(edit: PendingEdit?, request: suspend () -> LibraryTitleChange) {
         scope.async {
             val session = synchronized(lock) {
                 if (edit != null) {
@@ -199,7 +213,7 @@ class LibraryStore @Inject constructor(
                 }
                 session
             }
-            val updated = try {
+            val change = try {
                 request()
             } catch (e: Throwable) {
                 synchronized(lock) {
@@ -212,10 +226,10 @@ class LibraryStore @Inject constructor(
             }
             val applied = synchronized(lock) {
                 if (session != this@LibraryStore.session) return@synchronized false
-                serverItems = updated
-                serverRevision++
+                serverItems = change.applyTo(serverItems)
+                changesDuringLoad?.add(change)
                 if (edit != null) pendingEdits = pendingEdits - edit
-                publish { it.copy(hasLoaded = true, errorMessage = null) }
+                publish()
                 true
             }
             if (applied) _changes.tryEmit(Unit)

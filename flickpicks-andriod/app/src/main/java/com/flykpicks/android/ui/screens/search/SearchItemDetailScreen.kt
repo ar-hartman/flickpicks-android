@@ -31,7 +31,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.ui.components.AddToLibrarySheet
 import com.flykpicks.android.ui.components.DecoButton
@@ -56,7 +55,6 @@ fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> U
 
     SearchItemDetailContent(
         item = viewModel.item,
-        source = viewModel.source,
         inLibrary = library.items(viewModel.flyksId).isNotEmpty(),
         loadError = viewModel.loadError,
         onBack = onBack,
@@ -70,7 +68,6 @@ fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> U
         AddToLibrarySheet(
             title = item.title,
             posterUrl = item.posterUrl,
-            flyksId = item.flyksId,
             state = sheet,
             seasons = viewModel.seasons,
             seasonsLoading = viewModel.seasonsLoading,
@@ -84,7 +81,6 @@ fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> U
 @Composable
 internal fun SearchItemDetailContent(
     item: MediaItemImpl?,
-    source: String,
     inLibrary: Boolean,
     loadError: String?,
     onBack: () -> Unit,
@@ -100,7 +96,7 @@ internal fun SearchItemDetailContent(
                     .statusBarsPadding()
                     .padding(top = TopBandDefaults.ContentTopPadding, bottom = 24.dp),
             ) {
-                DetailHeroBanner(item.flyksId, source = source)
+                DetailHeroBanner(item.backdropUrl)
                 Column(
                     Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -173,7 +169,7 @@ private fun SearchItemDetailPreview() {
                 genre = "Mystery • Thriller",
                 overview = "Pulp novelist Holly Martins arrives in post-war Vienna to find that his friend Harry Lime has died.",
             ),
-            source = FlykSource.SEARCH_RESULTS, inLibrary = true, loadError = null, onBack = {}, onRetry = {}, onAdd = {},
+            inLibrary = true, loadError = null, onBack = {}, onRetry = {}, onAdd = {},
         )
     }
 }

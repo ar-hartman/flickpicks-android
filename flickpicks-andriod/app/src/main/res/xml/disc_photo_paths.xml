@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the camera app writes a disc submission's photos (CLI-29): the cache, cleared when
+     the barcode sheet closes. Matches DiscPhotoCapture.kt. -->
+<paths>
+    <cache-path name="disc_photos" path="disc-photos/" />
+</paths>

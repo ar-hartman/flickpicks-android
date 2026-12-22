@@ -137,7 +137,7 @@ class SecurityViewModelTest {
     @Test
     fun aWrongPassword_keepsTheSheetOpen_andTheTrust_untilThePasswordIsEdited() {
         val viewModel = loaded()
-        routes.on(disablePath("totp"), mfaRejection(401, "invalid_password"))
+        routes.on(disablePath("totp"), mfaRejection(400, "invalid_password"))
 
         viewModel.startDisabling(MFAMethod.TOTP)
         viewModel.onDisablePasswordChange("wrong")
@@ -146,7 +146,7 @@ class SecurityViewModelTest {
         assertEquals("Password is incorrect.", viewModel.disabling?.errorMessage)
         assertFalse(viewModel.disabling!!.isSubmitting)
         assertEquals("trust-1", net.tokenStore.trustToken())
-        // The wrong password went out once: a 401 from the endpoint isn't refreshed and resent.
+        // The wrong password went out once: nothing refreshed the session and resent it.
         assertEquals(1, routes.requestsTo(disablePath("totp")).size)
 
         viewModel.onDisablePasswordChange("wrong2")
@@ -203,7 +203,9 @@ class SecurityViewModelTest {
 
         assertEquals("""{"code":"123456"}""", routes.bodyOf(TOTP_VERIFY_PATH))
         assertNull(viewModel.regeneratedTOTP)
-        assertEquals(BackupCodesDisplay(listOf("NEW1-AAAA", "NEW2-BBBB"), SecurityViewModel.SHOWN_ONCE, "Authenticator app updated"), viewModel.backupCodes)
+        // The loaded status held 8 unused codes, which the new set voided (CLI-02).
+        val warning = "${SecurityViewModel.SHOWN_ONCE} ${SecurityViewModel.SAVED_CODES_VOIDED}"
+        assertEquals(BackupCodesDisplay(listOf("NEW1-AAAA", "NEW2-BBBB"), warning, "Authenticator app updated"), viewModel.backupCodes)
 
         viewModel.dismissBackupCodes()
         assertNull(viewModel.backupCodes)
@@ -211,10 +213,23 @@ class SecurityViewModelTest {
     }
 
     @Test
+    fun regenerating_withNoUnusedCodes_doesNotSayAnyStoppedWorking() {
+        val viewModel = loaded(mfaStatusJson("totp", backupCodesRemaining = 0))
+        routes.on(TOTP_REGENERATE_PATH, json(TOTP_SECRET_JSON))
+        routes.on(TOTP_VERIFY_PATH, json(backupCodesJson("NEW1-AAAA")))
+
+        runBlocking { viewModel.regenerateTOTP().join() }
+        viewModel.onRegeneratedCodeChange("123456")
+        runBlocking { viewModel.verifyRegeneratedTOTP().join() }
+
+        assertEquals(SecurityViewModel.SHOWN_ONCE, viewModel.backupCodes?.warning)
+    }
+
+    @Test
     fun aWrongCode_isCleared_andAnExpiredSecret_cantBeVerifiedAnyMore() {
         val viewModel = loaded()
         routes.on(TOTP_REGENERATE_PATH, json(TOTP_SECRET_JSON))
-        routes.on(TOTP_VERIFY_PATH, mfaRejection(401, "invalid_code"), mfaRejection(410, "enrollment_expired"))
+        routes.on(TOTP_VERIFY_PATH, mfaRejection(400, "invalid_code"), mfaRejection(410, "enrollment_expired"))
         runBlocking { viewModel.regenerateTOTP().join() }
 
         viewModel.onRegeneratedCodeChange("111111")

@@ -23,7 +23,6 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -78,20 +77,6 @@ class AuthNetworkTest {
         net.api<AuthApi>().login(JWTLoginRequest("a@b.c", "pw", "device-123", "Pixel"))
 
         assertNull(takeRequest().headers["Authorization"])
-    }
-
-    @Test
-    fun posterRequests_skipTelemetryHeaders() {
-        server.enqueue(status(200))
-
-        net.client.newCall(Request.Builder().url(server.url("/base/v1/media/poster?id=1")).build())
-            .execute().close()
-
-        val request = takeRequest()
-        assertNull(request.headers["X-Flyk-Session"])
-        assertNull(request.headers["X-Flyk-Client-Ts"])
-        assertNull(request.headers["X-Flyk-Platform"])
-        assertNull(request.headers["X-Flyk-App-Version"])
     }
 
     @Test

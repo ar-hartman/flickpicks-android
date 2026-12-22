@@ -30,6 +30,8 @@ data class MediaItemImpl(
     val voteAverage: Double,
     val voteCount: Int,
     val posterUrl: String?,
+    /** The detail screen's backdrop (CLI-24); null when the provider has none. */
+    val backdropUrl: String? = null,
     val season: String? = null,
     val overview: String,
 )
@@ -49,6 +51,7 @@ fun MediaMovieItemDTO.toMediaItemImpl(genres: GenreTranslator) = MediaItemImpl(
     voteAverage = voteAverage,
     voteCount = voteCount,
     posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
     overview = overview,
 )
 
@@ -64,6 +67,7 @@ fun MediaTVItemDTO.toMediaItemImpl(genres: GenreTranslator) = MediaItemImpl(
     voteAverage = voteAverage,
     voteCount = voteCount,
     posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
     overview = overview,
 )
 

@@ -9,6 +9,11 @@ sealed class AuthError(detail: String?) : Exception(detail), UserFacingError {
         override val userMessage get() = serverMessage ?: "Invalid input."
     }
 
+    /** 400 `email_domain_not_found` (AUTH-21): DNS says the address's domain doesn't exist. */
+    data class EmailDomainNotFound(val serverMessage: String?) : AuthError(serverMessage) {
+        override val userMessage get() = serverMessage ?: "That email domain doesn't exist. Check the spelling after the @."
+    }
+
     data class InvalidCredentials(val serverMessage: String?) : AuthError(serverMessage) {
         override val userMessage get() = serverMessage ?: "Invalid email or password."
     }

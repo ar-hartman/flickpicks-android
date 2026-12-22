@@ -141,7 +141,7 @@ internal fun LibraryItemDetailContent(
                     .statusBarsPadding()
                     .padding(top = TopBandDefaults.ContentTopPadding, bottom = 24.dp),
             ) {
-                DetailHeroBanner(titleId)
+                DetailHeroBanner(title.backdropUrl)
                 Column(
                     Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

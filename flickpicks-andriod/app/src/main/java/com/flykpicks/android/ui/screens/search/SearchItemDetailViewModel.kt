@@ -77,12 +77,18 @@ class SearchItemDetailViewModel @Inject constructor(
     /**
      * The backend counts this request as the view of the title, attributed to [source]. It runs
      * in the application scope so that backing out at once still lets it through, as iOS's
-     * unstructured task does. The screen waits for it only when it has nothing else to show.
+     * unstructured task does. The screen waits for it only when it has nothing else to show;
+     * otherwise its answer only updates the backdrop.
      */
     private val attribution: Deferred<Result<MediaItemImpl>> = appScope.async { fetchItem() }
 
     init {
-        if (item != null) loadSeasons() else viewModelScope.launch { show(attribution.await()) }
+        if (item != null) {
+            loadSeasons()
+            viewModelScope.launch { attribution.await().onSuccess(::adoptBackdrop) }
+        } else {
+            viewModelScope.launch { show(attribution.await()) }
+        }
     }
 
     /** After a failed fetch of a restored title. */
@@ -149,6 +155,16 @@ class SearchItemDetailViewModel @Inject constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    /**
+     * The row's `backdropUrl` shows at once; the title's own answer wins when it differs (CLI-24).
+     * An admin's pin (EP-A096) reaches that answer at once, but a cached list page only within
+     * 12 hours. A failed fetch keeps the row's.
+     */
+    private fun adoptBackdrop(fetched: MediaItemImpl) {
+        val shown = item ?: return
+        if (fetched.backdropUrl != shown.backdropUrl) item = shown.copy(backdropUrl = fetched.backdropUrl)
+    }
 
     private fun show(fetched: Result<MediaItemImpl>) {
         if (item != null) return

@@ -16,10 +16,11 @@ import java.io.IOException
  * Handles 401s on authenticated requests (blueprint §7.3, plan D2 / D14):
  *
  * - `token_revoked` → clear the session (keeping device trust) and emit [SessionEvent.Ended]; no retry.
- * - A 401 the endpoint itself answered, such as a wrong password (`invalid_password`) or MFA code
- *   (`invalid_code`), is about the request, not the token: it is returned as is. Refreshing and
- *   resending it would submit the wrong code twice, which counts twice towards the lockout. iOS
- *   does that (ios-gaps.md G40). Only the auth filter's own codes, or a 401 without one, refresh.
+ * - A 401 the endpoint itself answered is about the request, not the token: it is returned as is.
+ *   Refreshing and resending it would submit a wrong code twice, which counts twice towards the
+ *   lockout; iOS did that (ios-gaps.md G40). The backend has sent a wrong password
+ *   (`invalid_password`) and MFA code (`invalid_code`) as 400s since DEC-25, but the rule stands for
+ *   any other. Only the auth filter's own codes, or a 401 without one, refresh.
  * - Otherwise refresh once — serialized, so concurrent 401s share a single refresh — and retry
  *   the request with the new token. A request is retried at most once.
  * - Refresh rejected by the server (4xx) → clear the session and emit [SessionEvent.Ended].

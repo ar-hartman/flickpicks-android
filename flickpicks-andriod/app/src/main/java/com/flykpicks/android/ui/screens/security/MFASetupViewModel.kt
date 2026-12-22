@@ -38,7 +38,7 @@ data class SmsSetupState(
 /**
  * Blueprint §8.4 / §10.12, iOS `MFASetupView`: enroll SMS (number → code) or an authenticator app
  * (QR code and secret → code). Either ends by showing a new set of backup codes once; then the
- * screen closes. iOS leaves the spent form on screen.
+ * screen closes, as iOS's does since 2026-12-22 (CLI-02).
  *
  * Actions return their [Job] so tests can wait for them; the UI ignores it.
  */
@@ -68,6 +68,28 @@ class MFASetupViewModel @Inject constructor(
     /** Set once the backup codes are dismissed; the screen then closes. */
     var isDone by mutableStateOf(false)
         private set
+
+    /** The account held unused backup codes when the screen opened. */
+    private var hadSavedCodes by mutableStateOf(false)
+
+    /**
+     * Reads whether the account holds unused backup codes (CLI-02): confirming a method here issues
+     * a new set and voids them, and [backupCodesWarning] says so. If the read fails, the warning
+     * leaves that sentence out.
+     */
+    val savedCodesCheck: Job = viewModelScope.launch {
+        hadSavedCodes = try {
+            (security.getMFAStatus().backupCodesRemaining ?: 0) > 0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Shown above [backupCodes]. */
+    val backupCodesWarning: String
+        get() = if (hadSavedCodes) "$SHOWN_ONCE ${SecurityViewModel.SAVED_CODES_VOIDED}" else SHOWN_ONCE
 
     // MARK: SMS
 
@@ -194,7 +216,8 @@ class MFASetupViewModel @Inject constructor(
         isDone = true
     }
 
-    private companion object {
-        val RESEND_WAIT: Duration = Duration.ofSeconds(60)
+    companion object {
+        private val RESEND_WAIT: Duration = Duration.ofSeconds(60)
+        const val SHOWN_ONCE = "These are shown once and cannot be viewed again. Save them before closing."
     }
 }

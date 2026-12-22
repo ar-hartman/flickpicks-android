@@ -15,11 +15,10 @@ import org.junit.Test
 
 const val INVENTORY_TV_JSON = """
 {
-  "id": 7, "mediaItemId": "t1", "media_type": "tv", "overview": null,
-  "poster_path": null, "backdrop_path": null, "posterUrl": "https://img.example/got.jpg",
-  "adult": false, "original_language": "en", "genre_ids": [10765, 18, 99],
+  "mediaItemId": "t1", "media_type": "tv", "overview": null,
+  "posterUrl": "https://img.example/got.jpg", "backdropUrl": null,
+  "original_language": "en", "genre_ids": [10765, 18, 99],
   "popularity": 300.1, "vote_average": 8.5, "vote_count": 21000,
-  "date_created": null, "date_refreshed": null,
   "copies": [
     {
       "format": "BLURAY", "condition": "LIKE_NEW", "appraisalValue": 40.0, "appraisalSource": "DEFAULT",
@@ -80,6 +79,17 @@ class MappingTest {
     }
 
     @Test
+    fun mutationAnswer_decodesItsTitle_orNullOnceTheLastCopyIsGone() {
+        val adapter = moshi.adapter(InventoryMutationResponse::class.java)
+
+        val changed = adapter.fromJson("""{"mediaItemId":"t1","title":$INVENTORY_TV_JSON}""")!!
+        val gone = adapter.fromJson("""{"mediaItemId":"t1","title":null}""")!!
+
+        assertEquals(listOf("u1", "u2", "u3"), changed.toTitleChange(genres).items.map { it.id })
+        assertEquals(LibraryTitleChange("t1", emptyList()), gone.toTitleChange(genres))
+    }
+
+    @Test
     fun movieUnits_neverCarrySeasons() {
         val movie = moshi.adapter(InventoryTitleDTO::class.java).fromJson(
             INVENTORY_TV_JSON
@@ -95,6 +105,22 @@ class MappingTest {
         assertEquals(2016, first.year)
         assertNull(first.ownedSeasons)
         assertNull(first.season)
+    }
+
+    @Test
+    fun theBackdrop_comesFromTheCatalogItem_andTheLibraryTitle() {
+        val url = "https://cdn.flick-picks.com/backdrops/w1280/def.jpg"
+        val withBackdrop = """"posterUrl": "https://img.example/fc.jpg", "backdropUrl": "$url""""
+        val movie = moshi.adapter(MediaMovieItemDTO::class.java)
+            .fromJson(movieJson().replace(""""posterUrl": "https://img.example/fc.jpg"""", withBackdrop))!!
+        val title = moshi.adapter(InventoryTitleDTO::class.java)
+            .fromJson(INVENTORY_TV_JSON.replace(""""backdropUrl": null""", """"backdropUrl": "$url""""))!!
+
+        assertEquals(url, movie.toMediaItemImpl(genres).backdropUrl)
+        assertEquals(listOf(url, url, url), title.toLibraryItems(genres).map { it.backdropUrl })
+        // Null, or left out, when the provider has no backdrop.
+        assertNull(moshi.adapter(MediaMovieItemDTO::class.java).fromJson(movieJson())!!.toMediaItemImpl(genres).backdropUrl)
+        assertNull(moshi.adapter(InventoryTitleDTO::class.java).fromJson(INVENTORY_TV_JSON)!!.toLibraryItems(genres).first().backdropUrl)
     }
 
     @Test

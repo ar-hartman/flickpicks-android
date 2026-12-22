@@ -1,6 +1,5 @@
 package com.flykpicks.android.model.profile
 
-import com.flykpicks.android.model.enums.MediaFormat
 import com.squareup.moshi.JsonClass
 
 // MARK: Notification preferences
@@ -104,31 +103,127 @@ data class ListingDTO(
 
 // MARK: Collection insights
 
-/** iOS's endpoint, which the backend doesn't have; unused (Collection Insights is worked out from the library). */
+/**
+ * EP-088 `GET /v1/users/me/collection/insights` (PROD-02, SCHEMAS §7 `CollectionInsightsResponse`):
+ * what the caller's library says about it, worked out on the server (DEC-16), so the app computes
+ * nothing. An item is one physical copy; a title is one movie or series. Lists come sorted, most
+ * first, except [decades], oldest first.
+ *
+ * CLI-38. Tokens ([FormatCount.format], [EditionCount.edition], [ValuableCopy.condition]) stay
+ * strings, so a value the app has no case for (`UNKNOWN` today) shows as a row rather than failing
+ * the screen. A list the server leaves out reads as empty: [themes] and [labelLines] came with
+ * Phase 2, after the rest.
+ */
 @JsonClass(generateAdapter = true)
-data class CollectionInsightsDTO(
-    val totalValue: Double,
-    val totalItems: Int,
-    val formatBreakdown: List<FormatBreakdownEntry>,
-    val genreBreakdown: List<GenreBreakdownEntry>,
-    val rarestItems: List<RareItemDTO>,
+data class CollectionInsightsResponse(
+    val titles: Int,
+    val movies: Int,
+    val series: Int,
+    val items: Int,
+    val value: InsightsValue = InsightsValue(0, null),
+    val formats: List<FormatCount> = emptyList(),
+    val editions: List<EditionCount> = emptyList(),
+    val labels: List<LabelCount> = emptyList(),
+    val genres: List<GenreCount> = emptyList(),
+    val decades: List<DecadeCount> = emptyList(),
+    val franchises: List<FranchiseProgress> = emptyList(),
+    /** Published themes admins wrote that the caller owns enough of. Empty until admins publish one. */
+    val themes: List<ThemeProgress> = emptyList(),
+    /** The same for label lines, which count only copies from given labels. */
+    val labelLines: List<ThemeProgress> = emptyList(),
+    val studios: List<StudioCount> = emptyList(),
+    val directors: List<DirectorCount> = emptyList(),
+    val mostValuable: List<ValuableCopy> = emptyList(),
+    val pending: InsightsPending = InsightsPending(0, 0),
 )
 
+/** Real appraisals only; [total] is null, not 0, when no item has one (today, every account). */
 @JsonClass(generateAdapter = true)
-data class FormatBreakdownEntry(val format: String, val count: Int) {
-    val formatEnum: MediaFormat get() = MediaFormat.fromRaw(format) ?: MediaFormat.DVD
-}
+data class InsightsValue(val appraisedItems: Int, val total: Double?)
+
+/** [format] is a `MediaFormat` token, `UNKNOWN` included. */
+@JsonClass(generateAdapter = true)
+data class FormatCount(val format: String, val items: Int)
+
+/** [edition] is an `EditionTag` name (EP-093). A copy counts under each of its tags. */
+@JsonClass(generateAdapter = true)
+data class EditionCount(val edition: String, val items: Int)
+
+/** [labelId] is the label-list entry (LIB-07); null for a label the list doesn't know. */
+@JsonClass(generateAdapter = true)
+data class LabelCount(val labelId: String?, val label: String, val items: Int)
+
+/** A title counts under each of its genres. */
+@JsonClass(generateAdapter = true)
+data class GenreCount(val genre: String, val titles: Int)
+
+/** [decade] is its first year, e.g. 1980. */
+@JsonClass(generateAdapter = true)
+data class DecadeCount(val decade: Int, val titles: Int)
+
+/**
+ * One franchise's progress. [id] is TMDB's collection id. [total] is null while the member list is
+ * being fetched, and [missing] (released, not owned, oldest first) is empty until it's in.
+ */
+@JsonClass(generateAdapter = true)
+data class FranchiseProgress(
+    val id: Int,
+    val name: String?,
+    val owned: Int,
+    val total: Int?,
+    val complete: Boolean,
+    val ownedTitles: List<String> = emptyList(),
+    val missing: List<MissingTitle> = emptyList(),
+)
+
+/** [flyksId] opens the title; null when the catalog hasn't the title yet. */
+@JsonClass(generateAdapter = true)
+data class MissingTitle(val tmdbId: Int, val flyksId: String?, val title: String?, val releaseDate: String?)
+
+/**
+ * A theme's or label line's progress. A curated list has a [total]; a rule has none. [missing] is
+ * the list's first 20 unowned titles, in its order; `total - owned` is how many there are.
+ */
+@JsonClass(generateAdapter = true)
+data class ThemeProgress(
+    val themeId: String,
+    val name: String,
+    val description: String?,
+    val owned: Int,
+    val total: Int?,
+    val complete: Boolean,
+    val ownedTitles: List<String> = emptyList(),
+    val missing: List<ThemeTitle> = emptyList(),
+)
+
+/** [mediaType] is `movie` or `tv`; [number] its place in the line, such as a spine number. */
+@JsonClass(generateAdapter = true)
+data class ThemeTitle(val tmdbId: Int, val mediaType: String, val flyksId: String?, val title: String?, val number: String?)
+
+/** [id] is TMDB's company id. */
+@JsonClass(generateAdapter = true)
+data class StudioCount(val id: Int, val name: String?, val titles: Int)
 
 @JsonClass(generateAdapter = true)
-data class GenreBreakdownEntry(val genre: String, val count: Int)
+data class DirectorCount(val name: String, val titles: Int)
 
+/** One of the five most valuable copies by real appraisal, one per title, format and condition. */
 @JsonClass(generateAdapter = true)
-data class RareItemDTO(
-    val id: String,
-    val title: String,
-    val estimatedValue: Double,
+data class ValuableCopy(
+    val flyksId: String,
+    val title: String?,
     val posterUrl: String?,
+    val format: String,
+    val condition: String,
+    val value: Double,
 )
+
+/**
+ * What the server couldn't count yet; a later call counts more. [titles] are counted, but toward
+ * no franchise, studio or director; [franchises] have no total yet.
+ */
+@JsonClass(generateAdapter = true)
+data class InsightsPending(val titles: Int, val franchises: Int)
 
 // MARK: Referral
 
