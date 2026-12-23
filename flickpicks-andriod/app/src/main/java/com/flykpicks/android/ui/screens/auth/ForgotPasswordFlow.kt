@@ -6,15 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.Email
@@ -40,7 +37,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.flykpicks.android.BuildConfig
 import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.auth.AuthError
@@ -51,18 +47,22 @@ import com.flykpicks.android.ui.components.DecoCTAVariant
 import com.flykpicks.android.ui.components.DecoSecureField
 import com.flykpicks.android.ui.components.DecoSectionHeader
 import com.flykpicks.android.ui.components.DecoTextField
+import com.flykpicks.android.ui.components.DecoTextLink
 import com.flykpicks.android.ui.components.ErrorBanner
 import com.flykpicks.android.ui.components.InlineError
 import com.flykpicks.android.ui.components.OTPCodeField
 import com.flykpicks.android.ui.components.rememberSecondsUntil
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykType
+import com.flykpicks.android.util.countdownText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Clock
 import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
 import javax.inject.Inject
 
@@ -72,8 +72,8 @@ enum class RecoveryStep { RequestCode, VerifyCode, NewPassword, Done }
  * Password recovery (blueprint §10.4, iOS `ForgotPassword*View`): email → 6-digit code → new
  * password → done. iOS pushes a screen per step; here it's one route with [step], and back
  * walks the steps. Requesting a code always "succeeds" so it can't reveal whether an account
- * exists. There's no resend on the code step, as on iOS: going back to the first step is how
- * you send another.
+ * exists. The code step offers "Send a new code", as iOS does: a refused code can't say why
+ * (DEP-03), so another is always on offer.
  */
 @HiltViewModel
 class ForgotPasswordViewModel @Inject constructor(
@@ -101,7 +101,15 @@ class ForgotPasswordViewModel @Inject constructor(
         private set
     var codeError by mutableStateOf<String?>(null)
         private set
-    var isLocked by mutableStateOf(false)
+    /** Set by `429 otp_locked`: no code is checked for this address until then. */
+    var lockedUntil by mutableStateOf<Instant?>(null)
+        private set
+    val isLocked: Boolean get() = lockedUntil != null
+
+    /** Shown under the boxes after a new code is sent. */
+    var codeNotice by mutableStateOf<String?>(null)
+        private set
+    var isResending by mutableStateOf(false)
         private set
     private var recoveryToken: String? = null
 
@@ -109,6 +117,10 @@ class ForgotPasswordViewModel @Inject constructor(
     var newPassword by mutableStateOf("")
     var confirmPassword by mutableStateOf("")
     var resetError by mutableStateOf<String?>(null)
+        private set
+
+    /** The recovery token was refused: only a new code can go on. */
+    var mustStartOver by mutableStateOf(false)
         private set
 
     val canReset: Boolean
@@ -125,7 +137,8 @@ class ForgotPasswordViewModel @Inject constructor(
             sentTo = subject
             code = ""
             codeError = null
-            isLocked = false
+            codeNotice = null
+            lockedUntil = null
             step = RecoveryStep.VerifyCode
         } catch (e: CancellationException) {
             throw e
@@ -143,12 +156,44 @@ class ForgotPasswordViewModel @Inject constructor(
     fun onCodeChange(value: String): Job? {
         code = value
         codeError = null
+        codeNotice = null
         return if (value.length == CODE_LENGTH) verifyCode() else null
     }
+
+    /** Sends another code to the same address. The answer is the same whether or not it has an account. */
+    fun sendNewCode(): Job = viewModelScope.launch {
+        if (isResending || isSubmitting) return@launch
+        codeError = null
+        codeNotice = null
+        code = ""
+        isResending = true
+        try {
+            authService.requestOneTimePassword(sentTo)
+            codeNotice = "If an account exists, a new code is on its way. Earlier codes no longer work."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError.RateLimited) {
+            codeError = e.serverMessage ?: "Too many codes requested. Try again shortly."
+        } catch (e: Exception) {
+            codeError = e.userFacingMessage
+        } finally {
+            isResending = false
+        }
+    }
+
+    /** The lock's wording, with the time it lifts when that is still ahead. */
+    val lockedMessage: String
+        get() {
+            val until = lockedUntil?.takeIf { it.isAfter(clock.instant()) }
+                ?: return "Too many attempts. Try again in a few minutes."
+            val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(clock.zone).format(until)
+            return "Too many attempts. Try again after $time."
+        }
 
     fun verifyCode(): Job = viewModelScope.launch {
         if (code.length != CODE_LENGTH || isSubmitting || isLocked) return@launch
         codeError = null
+        codeNotice = null
         isSubmitting = true
         try {
             val token = authService.verifyOneTimePassword(sentTo, code).recoveryToken
@@ -160,6 +205,7 @@ class ForgotPasswordViewModel @Inject constructor(
                 newPassword = ""
                 confirmPassword = ""
                 resetError = null
+                mustStartOver = false
                 step = RecoveryStep.NewPassword
             }
         } catch (e: CancellationException) {
@@ -167,10 +213,8 @@ class ForgotPasswordViewModel @Inject constructor(
         } catch (e: AuthError.OTPInvalid) {
             codeError = e.userMessage
             code = ""
-        } catch (e: AuthError.OTPExpired) {
-            codeError = e.userMessage
         } catch (e: AuthError.OTPLocked) {
-            isLocked = true
+            lockedUntil = e.until
         } catch (e: Exception) {
             codeError = e.userFacingMessage
         } finally {
@@ -191,8 +235,14 @@ class ForgotPasswordViewModel @Inject constructor(
             step = RecoveryStep.Done
         } catch (e: CancellationException) {
             throw e
+        } catch (e: AuthError.InvalidInput) {
+            // The new password's rules (length, a known breach). The token is still good.
+            resetError = e.serverMessage ?: "Choose a different password."
+        } catch (e: AuthError) {
+            // RecoveryTokenMissing, RecoveryTokenInvalid, RecoveryTokenExpired.
+            resetError = e.userMessage
+            mustStartOver = true
         } catch (e: Exception) {
-            // AuthError.RecoveryTokenInvalid / RecoveryTokenMissing carry the iOS wording.
             resetError = e.userFacingMessage
         } finally {
             isSubmitting = false
@@ -210,6 +260,8 @@ class ForgotPasswordViewModel @Inject constructor(
             recoveryToken = null
             code = ""
             codeError = null
+            codeNotice = null
+            mustStartOver = false
             step = RecoveryStep.VerifyCode
             true
         }
@@ -239,7 +291,7 @@ fun ForgotPasswordFlow(viewModel: ForgotPasswordViewModel, onClose: () -> Unit) 
             when (step) {
                 RecoveryStep.RequestCode -> RequestCodeStep(viewModel)
                 RecoveryStep.VerifyCode -> VerifyCodeStep(viewModel, onClose)
-                RecoveryStep.NewPassword -> NewPasswordStep(viewModel)
+                RecoveryStep.NewPassword -> NewPasswordStep(viewModel, onClose)
                 RecoveryStep.Done -> DoneStep(onClose)
             }
         }
@@ -281,28 +333,13 @@ private fun RequestCodeStep(viewModel: ForgotPasswordViewModel) {
     DecoCTAButton(
         title = when {
             viewModel.isSubmitting -> "Sending…"
-            lockedSeconds > 0 -> "Try again in ${lockedSeconds}s"
+            lockedSeconds > 0 -> "Try again in ${countdownText(lockedSeconds)}"
             else -> "Send Code"
         },
         onClick = submit,
         isLoading = viewModel.isSubmitting,
         isEnabled = canSubmit,
     )
-    if (BuildConfig.DEBUG) {
-        // iOS shows the same note in debug builds.
-        val shape = RoundedCornerShape(14.dp)
-        Text(
-            "DEBUG: SMS delivery is currently mocked on backend. Codes are visible in server logs.",
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(FlykColors.Ember.copy(alpha = 0.10f), shape)
-                .border(1.dp, FlykColors.Ember.copy(alpha = 0.35f), shape)
-                .padding(10.dp),
-            style = FlykType.Caption2,
-            color = FlykColors.Ember,
-            textAlign = TextAlign.Center,
-        )
-    }
 }
 
 @Composable
@@ -320,7 +357,7 @@ private fun ColumnScope.VerifyCodeStep(viewModel: ForgotPasswordViewModel, onSta
         ) {
             Icon(Icons.Outlined.Shield, contentDescription = null, tint = FlykColors.Ember, modifier = Modifier.size(36.dp))
             Text(
-                "Too many attempts. Try again in a few minutes.",
+                viewModel.lockedMessage,
                 style = FlykType.Subheadline,
                 color = FlykColors.Ink,
                 textAlign = TextAlign.Center,
@@ -334,18 +371,36 @@ private fun ColumnScope.VerifyCodeStep(viewModel: ForgotPasswordViewModel, onSta
             modifier = Modifier.fillMaxWidth(),
             length = ForgotPasswordViewModel.CODE_LENGTH,
         )
-        viewModel.codeError?.takeIf { it.isNotEmpty() }?.let { InlineError(it, Modifier.align(Alignment.CenterHorizontally)) }
+        val error = viewModel.codeError?.takeIf { it.isNotEmpty() }
+        val notice = viewModel.codeNotice
+        if (error != null) {
+            InlineError(error, Modifier.align(Alignment.CenterHorizontally))
+        } else if (notice != null) {
+            Text(
+                notice,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                style = FlykType.Footnote,
+                color = FlykColors.InkMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
         DecoCTAButton(
             title = if (viewModel.isSubmitting) "Verifying…" else "Verify Code",
             onClick = { viewModel.verifyCode() },
             isLoading = viewModel.isSubmitting,
             isEnabled = viewModel.code.length == ForgotPasswordViewModel.CODE_LENGTH && !viewModel.isSubmitting,
         )
+        // DEP-03: a refused code can't say why, so a new one is always on offer.
+        DecoTextLink(
+            if (viewModel.isResending) "Sending…" else "Send a new code",
+            onClick = { if (!viewModel.isResending && !viewModel.isSubmitting) viewModel.sendNewCode() },
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
     }
 }
 
 @Composable
-private fun NewPasswordStep(viewModel: ForgotPasswordViewModel) {
+private fun NewPasswordStep(viewModel: ForgotPasswordViewModel, onStartOver: () -> Unit) {
     val focusManager = LocalFocusManager.current
     val passwordFocus = remember { FocusRequester() }
     val submit = {
@@ -377,12 +432,16 @@ private fun NewPasswordStep(viewModel: ForgotPasswordViewModel) {
         )
     }
     viewModel.resetError?.takeIf { it.isNotEmpty() }?.let { ErrorBanner(it) }
-    DecoCTAButton(
-        title = if (viewModel.isSubmitting) "Updating…" else "Reset Password",
-        onClick = submit,
-        isLoading = viewModel.isSubmitting,
-        isEnabled = viewModel.canReset,
-    )
+    if (viewModel.mustStartOver) {
+        DecoCTAButton("Start Over", onClick = onStartOver, variant = DecoCTAVariant.Danger)
+    } else {
+        DecoCTAButton(
+            title = if (viewModel.isSubmitting) "Updating…" else "Reset Password",
+            onClick = submit,
+            isLoading = viewModel.isSubmitting,
+            isEnabled = viewModel.canReset,
+        )
+    }
 }
 
 @Composable
@@ -395,7 +454,8 @@ private fun DoneStep(onContinue: () -> Unit) {
         Icon(Icons.Filled.Verified, contentDescription = null, tint = FlykColors.Jade, modifier = Modifier.size(56.dp))
         Text("Password Updated", style = FlykType.Title3.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
         Text(
-            "You can now sign in with your new password.",
+            // DEP-04: a reset signs out every device, this one included.
+            "You can now sign in with your new password. Any device that was signed in has been signed out.",
             style = FlykType.Subheadline,
             color = FlykColors.InkMuted,
             textAlign = TextAlign.Center,

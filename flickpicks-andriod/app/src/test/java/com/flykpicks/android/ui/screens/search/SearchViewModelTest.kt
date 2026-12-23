@@ -93,6 +93,19 @@ class SearchViewModelTest {
         assertEquals("heat 1995", vm.results.value.query)
     }
 
+    /** CLI-05: the server refuses a query over 256 characters (SEC-04), so a longer paste is cut there. */
+    @Test
+    fun theField_holdsAtMost256Characters_andThatIsWhatsSent() {
+        routes.on(SEARCH_PATH, json(mediaListJson()))
+        val vm = viewModel()
+
+        vm.updateQuery("x".repeat(300))
+        assertEquals(256, vm.query.length)
+        runBlocking { vm.search()?.join() }
+
+        assertEquals("x".repeat(256), routes.requestsTo(SEARCH_PATH).single().url.queryParameter("query"))
+    }
+
     @Test
     fun aBlankQuery_staysOnTheRows_withoutSearching() {
         val vm = viewModel()

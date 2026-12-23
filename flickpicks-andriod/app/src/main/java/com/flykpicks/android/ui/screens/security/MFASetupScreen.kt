@@ -48,6 +48,7 @@ import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.textileBackground
+import com.flykpicks.android.util.countdownText
 
 /**
  * Blueprint §10.12, iOS `MFASetupView`: an SMS card and an authenticator-app card. Closes once
@@ -194,7 +195,7 @@ private fun SmsSteps(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             if (sms.isResending) CircularProgressIndicator(Modifier.size(14.dp), color = FlykColors.Brass, strokeWidth = 2.dp)
             if (wait > 0) {
-                Text("Resend in ${wait}s", Modifier.padding(vertical = 6.dp), style = FlykType.Footnote.copy(fontWeight = FontWeight.Medium), color = FlykColors.InkMuted)
+                Text("Resend in ${countdownText(wait)}", Modifier.padding(vertical = 6.dp), style = FlykType.Footnote.copy(fontWeight = FontWeight.Medium), color = FlykColors.InkMuted)
             } else {
                 DecoTextLink("Resend code", onClick = { if (!sms.isResending) onResend() })
             }

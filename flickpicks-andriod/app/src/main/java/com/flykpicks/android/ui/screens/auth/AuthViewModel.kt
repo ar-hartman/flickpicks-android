@@ -11,7 +11,6 @@ import com.flykpicks.android.api.SessionEvents
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.auth.AuthError
 import com.flykpicks.android.model.auth.LoginOutcome
-import com.flykpicks.android.model.profile.FeatureFlagKey
 import com.flykpicks.android.service.AuthService
 import com.flykpicks.android.store.FeatureFlagStore
 import com.flykpicks.android.store.GenreStore
@@ -21,11 +20,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -96,11 +92,6 @@ class AuthViewModel @Inject constructor(
     var loginEmail by mutableStateOf("")
     var loginPassword by mutableStateOf("")
     var mfaCode by mutableStateOf("")
-
-    /** Gates the Login screen's "Forgot password?" link; cached, so it works signed out (plan Q4). */
-    val accountRecoveryEnabled: StateFlow<Boolean> = featureFlags.flags
-        .map { it[FeatureFlagKey.ACCOUNT_RECOVERY_ENABLED] == true }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, featureFlags.accountRecoveryEnabled)
 
     init {
         viewModelScope.launch {

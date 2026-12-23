@@ -6,6 +6,7 @@ import com.flykpicks.android.testing.BACKUP_CODES_PATH
 import com.flykpicks.android.testing.DELETE_ACCOUNT_PATH
 import com.flykpicks.android.testing.MFA_STATUS_PATH
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TOTP_REGENERATE_PATH
 import com.flykpicks.android.testing.TOTP_SECRET_JSON
 import com.flykpicks.android.testing.TOTP_VERIFY_PATH
@@ -111,7 +112,7 @@ class SecurityViewModelTest {
 
         runBlocking { viewModel.load().join() }
 
-        assertEquals("Request failed.", viewModel.status.errorMessage)
+        assertEquals(SERVER_FAILURE, viewModel.status.errorMessage)
         assertNull(viewModel.status.mfa)
     }
 
@@ -293,7 +294,7 @@ class SecurityViewModelTest {
 
         assertFalse(viewModel.confirmingBackupCodeRegeneration)
         assertEquals(1, routes.requestsTo(BACKUP_CODES_PATH).size)
-        assertEquals("Request failed.", viewModel.backupCodesError)
+        assertEquals(SERVER_FAILURE, viewModel.backupCodesError)
         assertNull(viewModel.backupCodes)
     }
 

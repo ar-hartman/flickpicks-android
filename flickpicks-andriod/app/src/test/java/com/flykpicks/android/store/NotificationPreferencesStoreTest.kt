@@ -3,6 +3,7 @@ package com.flykpicks.android.store
 import com.flykpicks.android.model.profile.NotificationCategoryDTO
 import com.flykpicks.android.service.NotificationSettingsService
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
@@ -97,7 +98,7 @@ class NotificationPreferencesStoreTest {
     fun aFailedLoad_saysWhy_onlyWhenTheresNothingToShow() {
         routes.on(PREFS_PATH, status(500))
         runBlocking { store.load() }
-        assertEquals("Request failed.", store.state.value.errorMessage)
+        assertEquals(SERVER_FAILURE, store.state.value.errorMessage)
 
         routes.on(PREFS_PATH, json(prefsJson(*DEFAULTS)), status(500))
         runBlocking { store.load() }

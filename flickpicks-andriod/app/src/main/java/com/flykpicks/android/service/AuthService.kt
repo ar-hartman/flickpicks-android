@@ -138,28 +138,21 @@ class AuthService @Inject constructor(
     suspend fun requestOneTimePassword(subjectId: String): OTPRequestResponse =
         api.requestOTP(OTPRequestBody(subjectId))
 
+    /**
+     * DEP-03: a wrong, expired, spent or unknown code is one answer, `401 otp_invalid`, and too many
+     * wrong codes is `429 otp_locked` with a deadline. Read by code, not status.
+     */
     suspend fun verifyOneTimePassword(subjectId: String, otp: String): OTPVerifyResponse =
         try {
-            mapHttpErrors({
-                when (it.status) {
-                    400 -> AuthError.OTPInvalid
-                    401 -> AuthError.OTPExpired
-                    else -> null
-                }
-            }) { api.verifyOTP(OTPVerifyBody(subjectId, otp)) }
-        } catch (_: ApiError.RateLimited) {
-            // iOS intends this but its branch is unreachable (ios-gaps.md G1).
-            throw AuthError.OTPLocked
+            mapHttpErrors({ if (it.serverCode == "otp_invalid") AuthError.OTPInvalid else null }) {
+                api.verifyOTP(OTPVerifyBody(subjectId, otp))
+            }
+        } catch (e: ApiError.RateLimited) {
+            throw AuthError.OTPLocked(e.nextAllowedAt)
         }
 
     suspend fun changeLostPassword(email: String, newPassword: String, recoveryToken: String) {
-        mapHttpErrors({
-            when (it.status) {
-                400 -> AuthError.RecoveryTokenMissing
-                401 -> AuthError.RecoveryTokenInvalid
-                else -> null
-            }
-        }) {
+        mapHttpErrors(::recoveryError) {
             api.changeLostPassword(ChangeLostPasswordBody(email.lowercase(Locale.ROOT), newPassword, recoveryToken))
         }
     }
@@ -196,4 +189,16 @@ class AuthService @Inject constructor(
         e.status == 410 && e.serverCode == "mfa_challenge_expired" -> AuthError.MFAChallengeExpired(e.serverMessage)
         else -> null
     }
+}
+
+/**
+ * EP-008's refusals by code (DEP-31): the recovery token's four, then the new password's own rules,
+ * its length (`invalid_request`) or a known breach (`password_breached`), whose message says which.
+ * The token is checked first and isn't spent by a refused password, so another can be tried.
+ */
+internal fun recoveryError(e: ApiError.Http): Throwable? = when (e.serverCode) {
+    "recovery_token_required" -> AuthError.RecoveryTokenMissing
+    "invalid_recovery_token", "recovery_token_consumed" -> AuthError.RecoveryTokenInvalid
+    "recovery_token_expired" -> AuthError.RecoveryTokenExpired
+    else -> if (e.status == 400) AuthError.InvalidInput(e.serverMessage) else null
 }

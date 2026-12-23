@@ -9,6 +9,7 @@ import com.flykpicks.android.testing.InMemoryProfileCache
 import com.flykpicks.android.testing.MEMBERSHIP_PATH
 import com.flykpicks.android.testing.PROFILE_PATH
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.json
@@ -152,7 +153,7 @@ class ProfileStoreTest {
         store.load()
 
         assertNull(store.state.value.profile)
-        assertEquals("Request failed.", store.state.value.errorMessage)
+        assertEquals(SERVER_FAILURE, store.state.value.errorMessage)
         // Membership still arrives on its own.
         assertEquals(MembershipTier.PREMIUM, store.state.value.membership?.membershipTier)
     }

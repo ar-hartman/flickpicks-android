@@ -57,4 +57,17 @@ sealed class ProfileError(detail: String) : Exception(detail), UserFacingError {
         override val userMessage
             get() = serverMessage ?: "Display names are 2–30 characters: letters, numbers, spaces, and . _ -"
     }
+
+    /** 400 `first_name_invalid` (backend SEC-06). The server's message states its rules. */
+    data class InvalidFirstName(val serverMessage: String?) : ProfileError("first_name_invalid") {
+        override val userMessage get() = serverMessage ?: personNameRules("First name")
+    }
+
+    /** 400 `last_name_invalid` (backend SEC-06). */
+    data class InvalidLastName(val serverMessage: String?) : ProfileError("last_name_invalid") {
+        override val userMessage get() = serverMessage ?: personNameRules("Last name")
+    }
 }
+
+private fun personNameRules(label: String) =
+    "$label must be at most 50 characters, include a letter, and use only letters, spaces, apostrophes, hyphens and periods"

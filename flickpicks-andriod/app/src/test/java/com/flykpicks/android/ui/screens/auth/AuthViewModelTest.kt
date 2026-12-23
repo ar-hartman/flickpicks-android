@@ -66,9 +66,11 @@ class AuthViewModelTest {
         }
     }
 
-    private fun viewModel() = AuthViewModel(
+    private fun flagStore() = FeatureFlagStore(FeatureFlagService(net.api()), InMemoryFeatureFlagCache(), net.moshi)
+
+    private fun viewModel(flags: FeatureFlagStore = flagStore()) = AuthViewModel(
         AuthService(net.api(), net.tokenStore, net.device, Dispatchers.Unconfined),
-        FeatureFlagStore(FeatureFlagService(net.api()), InMemoryFeatureFlagCache(), net.moshi),
+        flags,
         GenreStore(GenreService(net.api(), net.genres)),
         setOf(perUserState),
         net.sessionEvents,
@@ -227,13 +229,14 @@ class AuthViewModelTest {
 
     @Test
     fun signingIn_refreshesFeatureFlags() {
-        routes.on("v1/feature-flags", json("""{"flags":{"accountRecoveryEnabled":true}}"""))
-        val vm = viewModel()
-        assertFalse(vm.accountRecoveryEnabled.value)
+        routes.on("v1/feature-flags", json("""{"flags":{"profile_collection_insights_enabled":true}}"""))
+        val flags = flagStore()
+        val vm = viewModel(flags)
+        assertFalse(flags.isEnabled("profile_collection_insights_enabled"))
 
         vm.signInWith(json(SESSION_JSON))
 
-        runBlocking { withTimeout(5_000) { vm.accountRecoveryEnabled.first { it } } }
+        runBlocking { withTimeout(5_000) { flags.flags.first { it["profile_collection_insights_enabled"] == true } } }
     }
 
     // MARK: MFA

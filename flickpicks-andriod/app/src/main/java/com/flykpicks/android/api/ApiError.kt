@@ -24,13 +24,17 @@ val Throwable.userFacingMessage: String
  */
 sealed class ApiError(detail: String? = null) : Exception(detail), UserFacingError {
 
-    /** Non-2xx response (other than 429). [serverCode] comes from the standard error envelope. */
+    /**
+     * Non-2xx response (other than 429). [serverCode] and [serverMessage] come from the standard
+     * error envelope; a body that isn't one (the load balancer's 403, a proxy's HTML page) leaves
+     * both null, and the message is chosen by [status] (CLI-05).
+     */
     data class Http(
         val status: Int,
         val serverMessage: String?,
         val serverCode: String?,
     ) : ApiError("HTTP $status${serverCode?.let { " ($it)" }.orEmpty()}") {
-        override val userMessage: String get() = serverMessage ?: "Request failed."
+        override val userMessage: String get() = serverMessage ?: messageForStatus(status)
     }
 
     /**
@@ -57,6 +61,21 @@ sealed class ApiError(detail: String? = null) : Exception(detail), UserFacingErr
         override val userMessage: String
             get() = "No internet connection. Check your connection and try again."
     }
+}
+
+/**
+ * Wording for an error response with no envelope message, by status. The same sentences as iOS
+ * `APIError.message(forStatus:)`.
+ */
+internal fun messageForStatus(status: Int): String = when (status) {
+    400, 422 -> "That request couldn't be completed. Check what you entered and try again."
+    401 -> "Your session has expired. Please sign in again."
+    403 -> "That request was blocked. Please try again later."
+    404 -> "That couldn't be found. It may have been removed."
+    409 -> "That conflicts with a change made elsewhere. Refresh and try again."
+    413 -> "That's too large to send."
+    in 500..599 -> "Something went wrong on our side. Please try again shortly."
+    else -> GENERIC_ERROR_MESSAGE
 }
 
 /** Standard server error envelope (SCHEMAS.md §1.1). */

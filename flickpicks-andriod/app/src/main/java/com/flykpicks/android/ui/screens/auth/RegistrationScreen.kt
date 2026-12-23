@@ -53,6 +53,7 @@ import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.SerifFamily
 import com.flykpicks.android.util.EmailAddressCheck
+import com.flykpicks.android.util.countdownText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -256,7 +257,7 @@ private fun RegistrationForm(viewModel: RegistrationViewModel, onSignIn: () -> U
     DecoCTAButton(
         title = when {
             viewModel.isSubmitting -> "Creating Account…"
-            lockedSeconds > 0 -> "Try again in ${lockedSeconds}s"
+            lockedSeconds > 0 -> "Try again in ${countdownText(lockedSeconds)}"
             else -> "Create Account"
         },
         onClick = submit,
@@ -312,7 +313,7 @@ private fun CheckYourEmail(viewModel: RegistrationViewModel, email: String, onBa
     DecoCTAButton(
         title = when {
             viewModel.isResending -> "Sending…"
-            blockedSeconds > 0 -> "Resend in ${blockedSeconds}s"
+            blockedSeconds > 0 -> "Resend in ${countdownText(blockedSeconds)}"
             else -> "Resend Verification Email"
         },
         onClick = { viewModel.resend() },

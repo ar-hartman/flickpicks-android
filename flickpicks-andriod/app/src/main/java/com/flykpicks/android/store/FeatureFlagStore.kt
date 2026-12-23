@@ -51,8 +51,6 @@ class FeatureFlagStore @Inject constructor(
 
     fun isEnabled(key: String): Boolean = _flags.value[key] ?: false
 
-    val accountRecoveryEnabled: Boolean get() = isEnabled(FeatureFlagKey.ACCOUNT_RECOVERY_ENABLED)
-
     suspend fun load() {
         try {
             val fetched = service.fetchFlags()

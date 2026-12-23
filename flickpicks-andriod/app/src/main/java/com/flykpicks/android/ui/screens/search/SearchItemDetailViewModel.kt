@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.di.ApplicationScope
 import com.flykpicks.android.model.MediaItemImpl
@@ -118,13 +119,13 @@ class SearchItemDetailViewModel @Inject constructor(
      * Sends the sheet's requests one after another (several when seasons were picked in different
      * formats or conditions) and closes the sheet once all are in. If one fails, the seasons
      * already added drop out of the selection, so trying again doesn't add them twice (iOS does,
-     * ios-gaps.md G34).
+     * ios-gaps.md G34). A 429 (DEC-41) also keeps the selection, and Save waits for its deadline.
      */
     fun saveToLibrary(): Job = viewModelScope.launch {
         val item = item ?: return@launch
         val sheet = addSheet ?: return@launch
         if (sheet.isSaving || !sheet.canSave) return@launch
-        addSheet = sheet.copy(isSaving = true, errorMessage = null)
+        addSheet = sheet.copy(isSaving = true, errorMessage = null, retryAt = null)
         val added = mutableListOf<Int>()
         for (request in sheet.requests()) {
             try {
@@ -140,7 +141,12 @@ class SearchItemDetailViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 val message = if (added.isEmpty()) e.userFacingMessage else "Added ${seasonList(added)}. ${e.userFacingMessage}"
-                addSheet = addSheet?.copy(isSaving = false, selectedSeasons = sheet.selectedSeasons - added.toSet(), errorMessage = message)
+                addSheet = addSheet?.copy(
+                    isSaving = false,
+                    selectedSeasons = sheet.selectedSeasons - added.toSet(),
+                    errorMessage = message,
+                    retryAt = (e as? ApiError.RateLimited)?.nextAllowedAt,
+                )
                 return@launch
             }
         }

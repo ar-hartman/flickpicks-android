@@ -33,27 +33,27 @@ class FeatureFlagStoreTest {
     private fun store(cache: FeatureFlagCache) = FeatureFlagStore(FeatureFlagService(net.api()), cache, net.moshi)
 
     @Test
-    fun startsFromTheCache_soSignedOutScreensSeeTheLastKnownFlags() {
-        val store = store(InMemoryFeatureFlagCache("""{"accountRecoveryEnabled":true}"""))
+    fun startsFromTheCache_beforeTheFirstLoad() {
+        val store = store(InMemoryFeatureFlagCache("""{"profile_collection_insights_enabled":true}"""))
 
-        assertTrue(store.accountRecoveryEnabled)
+        assertTrue(store.isEnabled(INSIGHTS))
     }
 
     @Test
     fun missingKeys_andAnEmptyOrCorruptCache_readAsOff() {
-        assertFalse(store(InMemoryFeatureFlagCache()).accountRecoveryEnabled)
+        assertFalse(store(InMemoryFeatureFlagCache()).isEnabled(INSIGHTS))
         assertFalse(store(InMemoryFeatureFlagCache("not json")).isEnabled("profile_referral_enabled"))
     }
 
     @Test
     fun load_replacesTheFlags_andCachesThem() = runBlocking {
-        val cache = InMemoryFeatureFlagCache("""{"accountRecoveryEnabled":true}""")
-        server.enqueue(json("""{"flags":{"accountRecoveryEnabled":false,"profile_referral_enabled":true}}"""))
+        val cache = InMemoryFeatureFlagCache("""{"profile_collection_insights_enabled":true}""")
+        server.enqueue(json("""{"flags":{"profile_collection_insights_enabled":false,"profile_referral_enabled":true}}"""))
         val store = store(cache)
 
         store.load()
 
-        assertFalse(store.accountRecoveryEnabled)
+        assertFalse(store.isEnabled(INSIGHTS))
         assertTrue(store.isEnabled("profile_referral_enabled"))
         assertEquals(store.flags.value, store(cache).flags.value)
     }
@@ -61,10 +61,14 @@ class FeatureFlagStoreTest {
     @Test
     fun failedLoad_keepsTheCurrentFlags() = runBlocking {
         server.enqueue(status(500))
-        val store = store(InMemoryFeatureFlagCache("""{"accountRecoveryEnabled":true}"""))
+        val store = store(InMemoryFeatureFlagCache("""{"profile_collection_insights_enabled":true}"""))
 
         store.load()
 
-        assertTrue(store.accountRecoveryEnabled)
+        assertTrue(store.isEnabled(INSIGHTS))
+    }
+
+    private companion object {
+        const val INSIGHTS = "profile_collection_insights_enabled"
     }
 }

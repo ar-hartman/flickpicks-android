@@ -249,30 +249,40 @@ class AuthFlowViewModelsTest {
     }
 
     @Test
-    fun wrongCode_clearsTheBoxes() {
-        routes.on("v1/users/verifyOtp", status(400))
+    fun refusedCode_isOneMessage_andClearsTheBoxes() {
+        // DEP-03: wrong, expired and spent codes are one answer, so the app can't say which.
+        routes.on("v1/users/verifyOtp", errorJson(401, "otp_invalid", "Invalid or expired code. Request a new one."))
         val vm = recovery().atCodeStep().enter("123456")
 
         assertEquals(RecoveryStep.VerifyCode, vm.step)
-        assertEquals("Code is incorrect.", vm.codeError)
+        assertEquals("That code is wrong or has expired. Check it, or request a new one.", vm.codeError)
         assertEquals("", vm.code)
     }
 
     @Test
-    fun expiredCode_keepsTheDigits_andSaysToRequestANewOne() {
-        routes.on("v1/users/verifyOtp", status(401))
+    fun sendNewCode_goesToTheSameAddress_andSaysSo() {
+        routes.on("v1/users/verifyOtp", errorJson(401, "otp_invalid", "Invalid or expired code. Request a new one."))
         val vm = recovery().atCodeStep().enter("123456")
+        routes.on("v1/users/getOneTimePassword", json("""{"expiresAt":"2026-10-07T21:20:00Z"}"""))
 
-        assertEquals("Code has expired. Request a new one.", vm.codeError)
-        assertEquals("123456", vm.code)
+        vm.sendNewCode().await()
+
+        val sends = routes.requestsTo("v1/users/getOneTimePassword")
+        assertEquals(2, sends.size)
+        assertTrue(sends.last().body!!.utf8().contains("\"subjectId\":\"ada@example.com\""))
+        assertNull(vm.codeError)
+        assertEquals("If an account exists, a new code is on its way. Earlier codes no longer work.", vm.codeNotice)
+        assertEquals(RecoveryStep.VerifyCode, vm.step)
     }
 
     @Test
-    fun tooManyAttempts_locksTheCodeStep() {
+    fun tooManyAttempts_locksTheCodeStep_untilTheServersDeadline() {
         routes.on("v1/users/verifyOtp", rateLimitedJson())
         val vm = recovery().atCodeStep().enter("123456")
 
         assertTrue(vm.isLocked)
+        assertEquals(FIXED_NOW.plus(Duration.ofMinutes(5)), vm.lockedUntil)
+        assertTrue(vm.lockedMessage, vm.lockedMessage.startsWith("Too many attempts. Try again after "))
     }
 
     @Test
@@ -301,9 +311,9 @@ class AuthFlowViewModelsTest {
     }
 
     @Test
-    fun rejectedRecoveryToken_saysToRestart() {
+    fun rejectedRecoveryToken_saysToStartOver() {
         routes.on("v1/users/verifyOtp", json("""{"valid":true,"recoveryToken":"rt-1"}"""))
-        routes.on("v1/users/changeLostPassword", status(401))
+        routes.on("v1/users/changeLostPassword", errorJson(401, "recovery_token_expired", "The recovery token has expired."))
         val vm = recovery().atCodeStep().enter("123456")
         vm.newPassword = "brand new pw"
         vm.confirmPassword = "brand new pw"
@@ -311,7 +321,29 @@ class AuthFlowViewModelsTest {
         vm.resetPassword().await()
 
         assertEquals(RecoveryStep.NewPassword, vm.step)
-        assertEquals("Recovery token is no longer valid. Please restart.", vm.resetError)
+        assertEquals("This reset has expired. Start over to get a new code.", vm.resetError)
+        assertTrue(vm.mustStartOver)
+    }
+
+    @Test
+    fun refusedNewPassword_showsWhy_andTheTokenCanBeUsedAgain() {
+        val breached = "This password has appeared in a data breach. Choose a different one."
+        routes.on("v1/users/verifyOtp", json("""{"valid":true,"recoveryToken":"rt-1"}"""))
+        routes.on("v1/users/changeLostPassword", errorJson(400, "password_breached", breached), status(200))
+        val vm = recovery().atCodeStep().enter("123456")
+        vm.newPassword = "password1"
+        vm.confirmPassword = "password1"
+
+        vm.resetPassword().await()
+
+        assertEquals(breached, vm.resetError)
+        assertFalse(vm.mustStartOver)
+
+        vm.newPassword = "a much better one"
+        vm.confirmPassword = "a much better one"
+        vm.resetPassword().await()
+
+        assertEquals(RecoveryStep.Done, vm.step)
     }
 
     @Test

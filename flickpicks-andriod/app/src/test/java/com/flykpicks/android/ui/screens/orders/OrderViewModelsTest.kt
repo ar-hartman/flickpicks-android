@@ -8,6 +8,7 @@ import com.flykpicks.android.model.enums.OrderType
 import com.flykpicks.android.service.OrderService
 import com.flykpicks.android.testing.ORDERS_PATH
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
@@ -179,7 +180,7 @@ class OrderViewModelsTest {
     fun aFailedLoad_saysWhy_andRefreshTriesAgain() {
         routes.on(ORDERS_PATH, status(500), json(pageJson(orderJson("o1"))))
         val vm = history().loaded()
-        assertEquals("Request failed.", vm.orders.state.error)
+        assertEquals(SERVER_FAILURE, vm.orders.state.error)
 
         vm.refresh().await()
 

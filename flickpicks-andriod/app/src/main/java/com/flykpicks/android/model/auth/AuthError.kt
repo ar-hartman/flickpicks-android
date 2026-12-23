@@ -1,6 +1,7 @@
 package com.flykpicks.android.model.auth
 
 import com.flykpicks.android.api.UserFacingError
+import java.time.Instant
 
 /** Typed auth failures (iOS `AuthError`). Server messages are shown verbatim when present. */
 sealed class AuthError(detail: String?) : Exception(detail), UserFacingError {
@@ -44,23 +45,28 @@ sealed class AuthError(detail: String?) : Exception(detail), UserFacingError {
         override val userMessage get() = serverMessage ?: "Verification link is invalid or has expired."
     }
 
+    /** `401 otp_invalid`: one answer for a wrong, expired, spent or unknown code (DEP-03). Offer a new code. */
     data object OTPInvalid : AuthError("otp_invalid") {
-        override val userMessage get() = "Code is incorrect."
+        override val userMessage get() = "That code is wrong or has expired. Check it, or request a new one."
     }
 
-    data object OTPExpired : AuthError("otp_expired") {
-        override val userMessage get() = "Code has expired. Request a new one."
-    }
-
-    data object OTPLocked : AuthError("otp_locked") {
+    /** `429 otp_locked`: too many wrong codes for this address. [until] is when it lifts. */
+    data class OTPLocked(val until: Instant) : AuthError("otp_locked") {
         override val userMessage get() = "Too many attempts. Try again in a few minutes."
     }
 
-    data object RecoveryTokenMissing : AuthError("recovery_token_missing") {
-        override val userMessage get() = "Missing recovery token — please restart."
+    /** `400 recovery_token_required`. Only starting over goes on. */
+    data object RecoveryTokenMissing : AuthError("recovery_token_required") {
+        override val userMessage get() = "This reset is no longer valid. Start over to get a new code."
     }
 
-    data object RecoveryTokenInvalid : AuthError("recovery_token_invalid") {
-        override val userMessage get() = "Recovery token is no longer valid. Please restart."
+    /** `401 invalid_recovery_token` or `recovery_token_consumed`. Only starting over goes on. */
+    data object RecoveryTokenInvalid : AuthError("invalid_recovery_token") {
+        override val userMessage get() = "This reset is no longer valid. Start over to get a new code."
+    }
+
+    /** `401 recovery_token_expired` (MFA-25). Only starting over goes on. */
+    data object RecoveryTokenExpired : AuthError("recovery_token_expired") {
+        override val userMessage get() = "This reset has expired. Start over to get a new code."
     }
 }

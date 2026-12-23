@@ -113,6 +113,7 @@ internal fun EditProfileContent(
                 enabled = editable,
                 contentType = ContentType.PersonFirstName,
                 capitalization = KeyboardCapitalization.Words,
+                isError = state.firstNameError != null,
             )
             FormDivider()
             FormFieldRow(
@@ -122,6 +123,7 @@ internal fun EditProfileContent(
                 enabled = editable,
                 contentType = ContentType.PersonLastName,
                 capitalization = KeyboardCapitalization.Words,
+                isError = state.lastNameError != null,
             )
             FormDivider()
             FormFieldRow(
@@ -136,7 +138,7 @@ internal fun EditProfileContent(
                 onDone = { focusManager.clearFocus() },
             )
         }
-        state.displayNameError?.let {
+        listOfNotNull(state.firstNameError, state.lastNameError, state.displayNameError).forEach {
             Text(it, Modifier.padding(horizontal = 16.dp), style = FlykType.Footnote, color = FlykColors.DangerRed)
         }
 

@@ -8,6 +8,7 @@ import com.flykpicks.android.service.AccountInsightsService
 import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.json
@@ -139,7 +140,7 @@ class InsightsTest {
         routes.on(INSIGHTS_PATH, status(500))
         val vm = viewModel()
         eventually { !vm.isLoading }
-        assertEquals("Request failed.", vm.errorMessage)
+        assertEquals(SERVER_FAILURE, vm.errorMessage)
         assertNull(vm.insights)
         routes.on(INSIGHTS_PATH, json(EMPTY_INSIGHTS))
 
@@ -257,7 +258,7 @@ class InsightsTest {
         routes.on("v1/users/me/seller/dashboard", status(500))
         val vm = SellerDashboardViewModel(AccountInsightsService(net.api()))
         eventually { !vm.isLoading }
-        assertEquals("Request failed.", vm.errorMessage)
+        assertEquals(SERVER_FAILURE, vm.errorMessage)
         routes.on(
             "v1/users/me/seller/dashboard",
             json("""{"totalSales":1,"activeListings":0,"averageRating":0.0,"revenue":0.0,"revenuePeriod":null}"""),

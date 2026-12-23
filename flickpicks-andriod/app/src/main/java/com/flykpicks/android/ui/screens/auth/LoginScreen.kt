@@ -31,6 +31,7 @@ import com.flykpicks.android.ui.components.ErrorBanner
 import com.flykpicks.android.ui.components.OrDivider
 import com.flykpicks.android.ui.components.rememberSecondsUntil
 import com.flykpicks.android.ui.theme.FlykPicksTheme
+import com.flykpicks.android.util.countdownText
 
 /** Blueprint §10.1, iOS `LoginView`. */
 @Composable
@@ -40,14 +41,12 @@ fun LoginScreen(
     onForgotPassword: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val recoveryEnabled by viewModel.accountRecoveryEnabled.collectAsStateWithLifecycle()
     LoginContent(
         email = viewModel.loginEmail,
         onEmailChange = { viewModel.loginEmail = it },
         password = viewModel.loginPassword,
         onPasswordChange = { viewModel.loginPassword = it },
         state = state,
-        recoveryEnabled = recoveryEnabled,
         onSubmit = { viewModel.login() },
         onCreateAccount = onCreateAccount,
         onForgotPassword = onForgotPassword,
@@ -55,13 +54,12 @@ fun LoginScreen(
 }
 
 @Composable
-private fun LoginContent(
+internal fun LoginContent(
     email: String,
     onEmailChange: (String) -> Unit,
     password: String,
     onPasswordChange: (String) -> Unit,
     state: AuthUiState,
-    recoveryEnabled: Boolean,
     onSubmit: () -> Unit,
     onCreateAccount: () -> Unit,
     onForgotPassword: () -> Unit,
@@ -107,7 +105,7 @@ private fun LoginContent(
         state.errorMessage?.takeIf { it.isNotEmpty() }?.let { ErrorBanner(it) }
 
         DecoCTAButton(
-            title = if (lockedSeconds > 0) "Try again in ${lockedSeconds}s" else "Sign In",
+            title = if (lockedSeconds > 0) "Try again in ${countdownText(lockedSeconds)}" else "Sign In",
             onClick = submit,
             isLoading = state.isLoading,
             isEnabled = canSubmit,
@@ -118,7 +116,8 @@ private fun LoginContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (recoveryEnabled) DecoTextLink("Forgot password?", onForgotPassword)
+            // Always shown: it is for people who can't sign in, so no flag (which needs a session) gates it.
+            DecoTextLink("Forgot password?", onForgotPassword)
             OrDivider()
             DecoTextLink("Create account", onCreateAccount, fontWeight = FontWeight.SemiBold)
         }
@@ -132,7 +131,7 @@ private fun LoginPreview() {
         LoginContent(
             email = "ada@example.com", onEmailChange = {}, password = "", onPasswordChange = {},
             state = AuthUiState(errorMessage = "Your session expired. Please sign in again."),
-            recoveryEnabled = true, onSubmit = {}, onCreateAccount = {}, onForgotPassword = {},
+            onSubmit = {}, onCreateAccount = {}, onForgotPassword = {},
         )
     }
 }

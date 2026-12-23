@@ -10,6 +10,7 @@ import com.flykpicks.android.testing.FakeAvatarEncoder
 import com.flykpicks.android.testing.InMemoryFeatureFlagCache
 import com.flykpicks.android.testing.PROFILE_PATH
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
@@ -207,6 +208,54 @@ class ProfileViewModelTest {
         assertNull(viewModel.edit!!.displayNameError)
     }
 
+    /** CLI-05: SEC-06 refuses a name by field; its message goes under the names, not in the generic card. */
+    @Test
+    fun aRefusedFirstName_showsTheServersReason_untilItsEdited() {
+        val viewModel = loadedViewModel()
+        viewModel.startEditing()
+        viewModel.onFirstNameChange("Ada2")
+        val reason = "First name must be at most 50 characters, include a letter, and use only letters, spaces, apostrophes, hyphens and periods"
+        routes.on(PROFILE_PATH, errorJson(400, "first_name_invalid", reason))
+
+        runBlocking { viewModel.saveProfile().join() }
+
+        val sheet = viewModel.edit!!
+        assertEquals(reason, sheet.firstNameError)
+        assertNull(sheet.lastNameError)
+        assertNull(sheet.displayNameError)
+        assertNull(sheet.errorMessage)
+        assertFalse(sheet.isSaving)
+
+        viewModel.onFirstNameChange("Ada")
+        assertNull(viewModel.edit!!.firstNameError)
+    }
+
+    @Test
+    fun aRefusedLastName_showsUnderTheLastName() {
+        val viewModel = loadedViewModel()
+        viewModel.startEditing()
+        viewModel.onLastNameChange("Byron!")
+        routes.on(PROFILE_PATH, errorJson(400, "last_name_invalid", "Last name must be at most 50 characters"))
+
+        runBlocking { viewModel.saveProfile().join() }
+
+        assertEquals("Last name must be at most 50 characters", viewModel.edit!!.lastNameError)
+        assertNull(viewModel.edit!!.firstNameError)
+    }
+
+    /** CLI-05: past 50 characters the server refuses the name, so the field stops there. */
+    @Test
+    fun nameFields_stopAtFiftyCharacters() {
+        val viewModel = loadedViewModel()
+        viewModel.startEditing()
+
+        viewModel.onFirstNameChange("a".repeat(60))
+        viewModel.onLastNameChange("b".repeat(50))
+
+        assertEquals("a".repeat(50), viewModel.edit!!.firstName)
+        assertEquals("b".repeat(50), viewModel.edit!!.lastName)
+    }
+
     @Test
     fun anyOtherFailure_showsInTheSheet() {
         val viewModel = loadedViewModel()
@@ -216,7 +265,7 @@ class ProfileViewModelTest {
 
         runBlocking { viewModel.saveProfile().join() }
 
-        assertEquals("Request failed.", viewModel.edit!!.errorMessage)
+        assertEquals(SERVER_FAILURE, viewModel.edit!!.errorMessage)
         assertNull(viewModel.edit!!.displayNameError)
         assertEquals("Ada", viewModel.profile.value.profile?.firstName)
     }

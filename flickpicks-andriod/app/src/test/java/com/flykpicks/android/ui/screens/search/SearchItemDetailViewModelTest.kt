@@ -21,6 +21,7 @@ import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.mediaListJson
 import com.flykpicks.android.testing.movieItemJson
 import com.flykpicks.android.testing.path
+import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.tvItemJson
 import com.flykpicks.android.testing.twinPeaksJson
 import com.flykpicks.android.ui.components.AddToLibraryRequest
@@ -44,6 +45,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Instant
 
 private const val HEAT_ITEM_PATH = "v1/media/heat"
 private const val PEAKS_ITEM_PATH = "v1/media/peaks"
@@ -278,6 +280,25 @@ class SearchItemDetailViewModelTest {
         assertEquals(3, routes.requestsTo(LIBRARY_ADD_PATH).size)
         assertTrue(routes.requestsTo(LIBRARY_ADD_PATH).last().body!!.utf8().contains(""""ownedSeasons":[2]"""))
         assertNull(vm.addSheet)
+    }
+
+    /** DEC-41: adding a whole series spends the `media` budget; a 429 keeps the picks and Save waits. */
+    @Test
+    fun aRateLimitedAdd_keepsTheSelection_andSaveWaitsForTheDeadline() {
+        routes.on(LIBRARY_ADD_PATH, rateLimitedJson("Too many requests in a short time. Try again in a minute."))
+        val vm = openFromSearch("peaks")
+        vm.openAddSheet()
+        vm.editAddSheet { it.copy(format = MediaFormat.DVD, condition = ItemCondition.GOOD) }
+
+        vm.save()
+
+        val sheet = vm.addSheet!!
+        assertEquals("Too many requests in a short time. Try again in a minute.", sheet.errorMessage)
+        assertEquals(Instant.parse("2026-10-07T21:05:00Z"), sheet.retryAt)
+        assertEquals(MediaFormat.DVD, sheet.format)
+        assertEquals(ItemCondition.GOOD, sheet.condition)
+        assertTrue(sheet.allSeasons)
+        assertFalse(sheet.isSaving)
     }
 
     @Test

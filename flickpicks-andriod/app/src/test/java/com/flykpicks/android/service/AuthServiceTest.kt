@@ -1,5 +1,6 @@
 package com.flykpicks.android.service
 
+import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.model.auth.AuthError
 import com.flykpicks.android.model.auth.LoginOutcome
 import com.flykpicks.android.testing.TestNetwork
@@ -162,25 +163,53 @@ class AuthServiceTest {
     }
 
     @Test
-    fun verifyOtp_mapsStatuses_includingRateLimitToLocked() {
-        server.enqueue(status(400))
+    fun verifyOtp_readsTheCode_andALockCarriesItsDeadline() {
+        // DEP-03: every refused code is this one answer. It used to read as "expired".
+        server.enqueue(json("""{"code":"otp_invalid","message":"Invalid or expired code. Request a new one."}""", 401))
         assertEquals(AuthError.OTPInvalid, failure<AuthError> { auth.verifyOneTimePassword("a@b.c", "1") })
-        server.enqueue(status(401))
-        assertEquals(AuthError.OTPExpired, failure<AuthError> { auth.verifyOneTimePassword("a@b.c", "1") })
-        server.enqueue(status(429))
-        assertEquals(AuthError.OTPLocked, failure<AuthError> { auth.verifyOneTimePassword("a@b.c", "1") })
+
+        server.enqueue(json("""{"code":"otp_locked","message":"Too many attempts","nextAllowedAt":"2030-01-01T00:10:00Z"}""", 429))
+        val locked = failure<AuthError> { auth.verifyOneTimePassword("a@b.c", "1") }
+        assertTrue(locked is AuthError.OTPLocked)
     }
 
     @Test
-    fun changeLostPassword_toleratesEmptyBody_andMapsErrors() {
-        server.enqueue(status(204))
+    fun verifyOtp_aMissingField_isNotReadAsAWrongCode() {
+        server.enqueue(json("""{"code":"invalid_request","message":"otp is required"}""", 400))
+        val error = runCatching { runBlocking { auth.verifyOneTimePassword("a@b.c", "") } }.exceptionOrNull()
+        assertTrue(error is ApiError.Http)
+    }
+
+    @Test
+    fun changeLostPassword_ignoresTheBody_andReadsEachRefusalByCode() {
+        // The real 200 carries the account; nothing reads it (ios-gaps.md G14).
+        server.enqueue(json("""{"userId":"u1","email":"a@b.c","createdAt":"2026-01-01T00:00:00Z","roles":["USER"]}"""))
         runBlocking { auth.changeLostPassword("A@B.C", "new-pw", "rt") }
         assertTrue(takeBody().contains("\"email\":\"a@b.c\""))
 
-        server.enqueue(status(401))
+        val cases = listOf(
+            Triple(400, "recovery_token_required", AuthError.RecoveryTokenMissing),
+            Triple(401, "invalid_recovery_token", AuthError.RecoveryTokenInvalid),
+            Triple(401, "recovery_token_consumed", AuthError.RecoveryTokenInvalid),
+            Triple(401, "recovery_token_expired", AuthError.RecoveryTokenExpired),
+        )
+        for ((status, code, expected) in cases) {
+            server.enqueue(json("""{"code":"$code","message":"The recovery token is invalid"}""", status))
+            assertEquals(code, expected, failure<AuthError> { auth.changeLostPassword("a@b.c", "new-pw", "rt") })
+        }
+    }
+
+    @Test
+    fun changeLostPassword_aRefusedPassword_keepsTheServersReason() {
+        // Before, any 400 here read "Missing recovery token — please restart."
+        val breached = "This password has appeared in a data breach. Choose a different one."
+        server.enqueue(json("""{"code":"password_breached","message":"$breached"}""", 400))
+        assertEquals(AuthError.InvalidInput(breached), failure<AuthError> { auth.changeLostPassword("a@b.c", "pw", "rt") })
+
+        server.enqueue(json("""{"code":"invalid_request","message":"Password must be at least 8 characters"}""", 400))
         assertEquals(
-            AuthError.RecoveryTokenInvalid,
-            failure<AuthError> { auth.changeLostPassword("a@b.c", "new-pw", "rt") },
+            AuthError.InvalidInput("Password must be at least 8 characters"),
+            failure<AuthError> { auth.changeLostPassword("a@b.c", "pw", "rt") },
         )
     }
 

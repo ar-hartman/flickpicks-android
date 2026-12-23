@@ -3,6 +3,7 @@ package com.flykpicks.android.ui.screens.security
 import com.flykpicks.android.model.profile.SessionDTO
 import com.flykpicks.android.model.profile.TrustedDeviceDTO
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.SESSIONS_PATH
 import com.flykpicks.android.testing.TRUSTED_DEVICES_PATH
 import com.flykpicks.android.testing.TestNetwork
@@ -118,10 +119,11 @@ class DevicesViewModelTest {
     fun aFailedLoad_keepsWhatWasShowing_andSaysWhy() {
         val viewModel = loaded()
         routes.on(SESSIONS_PATH, status(500))
+        routes.on(TRUSTED_DEVICES_PATH, status(500))
 
         runBlocking { viewModel.load().join() }
 
-        assertEquals("Request failed.", viewModel.state.errorMessage)
+        assertEquals(SERVER_FAILURE, viewModel.state.errorMessage)
         assertEquals(4, viewModel.state.rows.size)
     }
 
@@ -199,7 +201,7 @@ class DevicesViewModelTest {
 
         runBlocking { viewModel.signOut(viewModel.row("s-tablet").session!!).join() }
 
-        assertEquals("Request failed.", viewModel.state.errorMessage)
+        assertEquals(SERVER_FAILURE, viewModel.state.errorMessage)
         assertNull(toasts.current.value)
     }
 

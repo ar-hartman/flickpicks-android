@@ -42,6 +42,8 @@ import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
+import com.flykpicks.android.util.countdownText
+import java.time.Instant
 
 /** One add request: a copy in [format] and [condition]. [seasons] null means a film, or every season. */
 data class AddToLibraryRequest(val format: MediaFormat, val condition: ItemCondition, val seasons: List<Int>?)
@@ -65,6 +67,11 @@ data class AddToLibraryState(
     val seasonConditions: Map<Int, ItemCondition> = emptyMap(),
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
+    /**
+     * After a 429, when Save can be tried again (DEC-41: adding a whole series spends the `media`
+     * budget). The selection stays as it was; Save waits until then.
+     */
+    val retryAt: Instant? = null,
 ) {
     val canSave: Boolean get() = !isTV || allSeasons || (seasonsConfirmed && selectedSeasons.isNotEmpty())
 
@@ -174,9 +181,16 @@ internal fun AddToLibraryContent(
                     !state.seasonsConfirmed -> Hint("Confirm your season selection above to continue.", FlykColors.Ink.copy(alpha = 0.5f))
                 }
             }
-            DecoButton(onClick = onSave, enabled = enabled && state.canSave) {
+            val waitSeconds = rememberSecondsUntil(state.retryAt)
+            DecoButton(onClick = onSave, enabled = enabled && state.canSave && waitSeconds == 0) {
                 if (state.isSaving) CircularProgressIndicator(Modifier.size(14.dp), color = FlykColors.Ink, strokeWidth = 2.dp)
-                Text(if (state.isSaving) "Saving..." else "Save")
+                Text(
+                    when {
+                        state.isSaving -> "Saving..."
+                        waitSeconds > 0 -> "Try again in ${countdownText(waitSeconds)}"
+                        else -> "Save"
+                    },
+                )
             }
             TextButton(onClick = onCancel, enabled = enabled) {
                 Text(

@@ -81,3 +81,6 @@ fun errorJson(code: Int, serverCode: String, message: String) =
 /** A 429 whose deadline is five minutes after [FIXED_NOW]. */
 fun rateLimitedJson(message: String = "Slow down.") =
     json("""{"code":"rate_limited","message":"$message","nextAllowedAt":"2026-10-07T21:05:00Z"}""", 429)
+
+/** What a 5xx with no envelope reads as (CLI-05: the wording is chosen by status). */
+const val SERVER_FAILURE = "Something went wrong on our side. Please try again shortly."

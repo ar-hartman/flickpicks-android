@@ -15,6 +15,8 @@ import com.flykpicks.android.store.FeatureFlagStore
 import com.flykpicks.android.store.ProfileState
 import com.flykpicks.android.store.ProfileStore
 import com.flykpicks.android.ui.navigation.NavRoutes
+import com.flykpicks.android.util.InputLimits
+import com.flykpicks.android.util.limitCodePointsNfc
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -92,6 +94,10 @@ data class EditProfileState(
     val isSaving: Boolean = false,
     /** Why the server refused the display name; shown under the field. */
     val displayNameError: String? = null,
+    /** Why the server refused the first name (`first_name_invalid`); shown under the names. */
+    val firstNameError: String? = null,
+    /** Why the server refused the last name (`last_name_invalid`). */
+    val lastNameError: String? = null,
     val errorMessage: String? = null,
 ) {
     val changedFirstName: String? get() = firstName.trim().takeIf { it != original.firstName }
@@ -147,8 +153,12 @@ class ProfileViewModel @Inject constructor(
         edit = EditProfileState(profile)
     }
 
-    fun onFirstNameChange(value: String) = updateEdit { it.copy(firstName = value) }
-    fun onLastNameChange(value: String) = updateEdit { it.copy(lastName = value) }
+    /** Names stop at [InputLimits.PERSON_NAME] characters, where the server refuses them (CLI-05). */
+    fun onFirstNameChange(value: String) =
+        updateEdit { it.copy(firstName = value.limitCodePointsNfc(InputLimits.PERSON_NAME), firstNameError = null) }
+
+    fun onLastNameChange(value: String) =
+        updateEdit { it.copy(lastName = value.limitCodePointsNfc(InputLimits.PERSON_NAME), lastNameError = null) }
     fun onDisplayNameChange(value: String) = updateEdit { it.copy(displayName = value, displayNameError = null) }
     fun onPublicNameSourceChange(value: PublicNameSource) = updateEdit { it.copy(publicNameSource = value) }
 
@@ -165,7 +175,7 @@ class ProfileViewModel @Inject constructor(
     fun saveProfile(): Job = viewModelScope.launch {
         val sheet = edit ?: return@launch
         if (!sheet.canSave) return@launch
-        edit = sheet.copy(isSaving = true, displayNameError = null, errorMessage = null)
+        edit = sheet.copy(isSaving = true, displayNameError = null, firstNameError = null, lastNameError = null, errorMessage = null)
         try {
             store.updateProfile(
                 firstName = sheet.changedFirstName,
@@ -176,6 +186,10 @@ class ProfileViewModel @Inject constructor(
             edit = null
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ProfileError.InvalidFirstName) {
+            edit = edit?.copy(isSaving = false, firstNameError = e.userMessage)
+        } catch (e: ProfileError.InvalidLastName) {
+            edit = edit?.copy(isSaving = false, lastNameError = e.userMessage)
         } catch (e: ProfileError) {
             edit = edit?.copy(isSaving = false, displayNameError = e.userMessage)
         } catch (e: Exception) {

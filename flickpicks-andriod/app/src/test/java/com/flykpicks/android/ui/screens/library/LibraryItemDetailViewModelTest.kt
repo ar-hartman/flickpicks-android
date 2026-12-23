@@ -27,6 +27,7 @@ import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.libraryPageJson
+import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.twinPeaksJson
 import com.flykpicks.android.ui.components.ToastMessage
@@ -50,6 +51,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val PEAKS_SEASONS_PATH = "v1/media/tv/peaks/seasons"
@@ -310,6 +312,23 @@ class LibraryItemDetailViewModelTest {
 
         assertEquals("""{"mediaInventoryItemID":"peaks-bluray","selectAllSeasons":true}""", routes.bodyOf(LIBRARY_SEASONS_PATH))
         assertTrue(vm.seasons.all { vm.library.value.isSeasonOwned(it.seasonNumber, titleId = "peaks") })
+    }
+
+    /** DEC-41: "all seasons" spends the `media` budget; a 429 holds the button until its deadline. */
+    @Test
+    fun aRateLimitedAddAllSeasons_waitsForTheDeadline_andASuccessClearsIt() {
+        loadLibrary()
+        val vm = peaks()
+        routes.on(LIBRARY_SEASONS_PATH, rateLimitedJson("Too many requests in a short time. Try again in a minute."), peaksWithSeasons123)
+
+        vm.addAllSeasons(copy("peaks-bluray")).await()
+
+        assertEquals("Too many requests in a short time. Try again in a minute.", vm.updateError)
+        assertEquals(Instant.parse("2026-10-07T21:05:00Z"), vm.allSeasonsRetryAt)
+        assertFalse(vm.isUpdating)
+
+        vm.addAllSeasons(copy("peaks-bluray")).await()
+        assertNull(vm.allSeasonsRetryAt)
     }
 
     @Test

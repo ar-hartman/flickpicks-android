@@ -13,7 +13,9 @@ import com.flykpicks.android.store.RecommendationsStore
 import com.flykpicks.android.store.SearchResults
 import com.flykpicks.android.store.SearchStore
 import com.flykpicks.android.util.GenreSection
+import com.flykpicks.android.util.InputLimits
 import com.flykpicks.android.util.groupByPrimaryGenre
+import com.flykpicks.android.util.limitUtf16
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
@@ -66,9 +68,13 @@ class SearchViewModel @Inject constructor(
 
     private val impressions = RowImpressionTracker(clock, impressionBatcher::record)
 
-    /** Emptying the field goes back to the recommendation rows (iOS `updateQuery`). */
+    /**
+     * Emptying the field goes back to the recommendation rows (iOS `updateQuery`). The field holds
+     * at most [InputLimits.SEARCH_QUERY] characters, which the server refuses past (CLI-05), so a
+     * longer paste is cut there.
+     */
     fun updateQuery(text: String) {
-        query = text
+        query = text.limitUtf16(InputLimits.SEARCH_QUERY)
         if (text.isEmpty()) showRecommendations()
     }
 

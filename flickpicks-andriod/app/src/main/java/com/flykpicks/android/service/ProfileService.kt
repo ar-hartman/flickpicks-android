@@ -19,7 +19,8 @@ class ProfileService @Inject constructor(private val api: ProfileApi) {
     /**
      * Only non-null fields are sent. A display name someone else has fails with
      * [ProfileError.DisplayNameTaken]; one the server's rules reject, with
-     * [ProfileError.InvalidDisplayName].
+     * [ProfileError.InvalidDisplayName]; a first or last name they reject, with
+     * [ProfileError.InvalidFirstName] or [ProfileError.InvalidLastName].
      */
     suspend fun updateProfile(
         firstName: String? = null,
@@ -31,6 +32,8 @@ class ProfileService @Inject constructor(private val api: ProfileApi) {
             when (it.serverCode) {
                 "display_name_taken" -> ProfileError.DisplayNameTaken
                 "display_name_invalid" -> ProfileError.InvalidDisplayName(it.serverMessage)
+                "first_name_invalid" -> ProfileError.InvalidFirstName(it.serverMessage)
+                "last_name_invalid" -> ProfileError.InvalidLastName(it.serverMessage)
                 else -> null
             }
         }) {

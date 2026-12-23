@@ -51,15 +51,59 @@ class ApiErrorMappingTest {
     }
 
     @Test
-    fun nonEnvelopeBody_isKeptAsMessage() {
+    fun nonEnvelopeBody_isNeverTheMessage() {
         val error = failureOf(MockResponse.Builder().code(500).body("upstream exploded").build())
-        assertEquals(ApiError.Http(500, "upstream exploded", null), error)
+        assertEquals(ApiError.Http(500, null, null), error)
+        assertEquals("Something went wrong on our side. Please try again shortly.", (error as ApiError).userMessage)
+    }
+
+    /** CLI-05: the load balancer's WAF refusal is an HTML page, not the envelope. */
+    @Test
+    fun loadBalancerHtml403_showsWordingForTheStatus() {
+        val html = "<html><head><title>403 Forbidden</title></head><body><center><h1>403 Forbidden</h1></center></body></html>"
+        val error = failureOf(MockResponse.Builder().code(403).addHeader("Content-Type", "text/html").body(html).build())
+        assertEquals(ApiError.Http(403, null, null), error)
+        assertEquals("That request was blocked. Please try again later.", (error as ApiError).userMessage)
     }
 
     @Test
-    fun envelopeWithoutCode_usesRawBody_likeIos() {
-        val body = """{"message":"Bad request"}"""
-        assertEquals(ApiError.Http(400, body, null), failureOf(json(body, code = 400)))
+    fun bareErrorObject_isNotShown() {
+        val error = failureOf(json("""{"error":"trusted_device_not_found"}""", code = 404))
+        assertEquals(ApiError.Http(404, null, null), error)
+        assertEquals("That couldn't be found. It may have been removed.", (error as ApiError).userMessage)
+    }
+
+    @Test
+    fun envelopeWithoutCode_isNotShown() {
+        assertEquals(ApiError.Http(400, null, null), failureOf(json("""{"message":"Bad request"}""", code = 400)))
+    }
+
+    @Test
+    fun envelopeWithBlankMessage_fallsBackToTheStatus() {
+        val error = failureOf(json("""{"code":"invalid_request","message":" "}""", code = 400))
+        assertEquals(ApiError.Http(400, null, "invalid_request"), error)
+        assertEquals(
+            "That request couldn't be completed. Check what you entered and try again.",
+            (error as ApiError).userMessage,
+        )
+    }
+
+    /** CLI-43: the server sends some refusals with the bare code as the message. */
+    @Test
+    fun aMessageThatIsOnlyTheCode_isNotShown() {
+        val error = failureOf(json("""{"code":"invalid_request","message":"invalid_request"}""", code = 400))
+        assertEquals(ApiError.Http(400, null, "invalid_request"), error)
+        assertEquals(
+            "That request couldn't be completed. Check what you entered and try again.",
+            (error as ApiError).userMessage,
+        )
+    }
+
+    @Test
+    fun a429WhoseMessageIsOnlyTheCode_usesTheAppsWords() {
+        val error = failureOf(json("""{"code":"rate_limited","message":"rate_limited"}""", code = 429)) as ApiError.RateLimited
+        assertEquals(null, error.serverMessage)
+        assertEquals("Too many attempts. Please try again shortly.", error.userMessage)
     }
 
     @Test
@@ -93,10 +137,17 @@ class ApiErrorMappingTest {
         assertEquals("rate_limited", (failureOf(status(429)) as ApiError.RateLimited).code)
     }
 
+    /** The reset-code lock lasts an hour; a 15-minute ceiling made it read 45 minutes early. */
     @Test
-    fun rateLimit_isClampedToFifteenMinutes() {
-        val response = json("""{"nextAllowedAt":"2026-10-08T03:00:00Z"}""", code = 429)
-        assertEquals(Duration.ofMinutes(15), deadlineOf(response))
+    fun rateLimit_anHourLongLock_keepsItsDeadline() {
+        val response = json("""{"code":"otp_locked","nextAllowedAt":"2026-10-07T22:00:00Z"}""", code = 429)
+        assertEquals(Duration.ofHours(1), deadlineOf(response))
+    }
+
+    @Test
+    fun rateLimit_isClampedToOneDay() {
+        val response = json("""{"nextAllowedAt":"2026-10-12T21:00:00Z"}""", code = 429)
+        assertEquals(Duration.ofHours(24), deadlineOf(response))
     }
 
     @Test

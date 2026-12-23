@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.LibraryItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.time.Instant
 import javax.inject.Inject
 
 /** The copy open in the edit sheet, and what the sheet shows. */
@@ -63,6 +65,13 @@ class LibraryItemDetailViewModel @Inject constructor(
         private set
 
     var updateError by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * When "Add All Seasons" can be tried again after a 429 (DEC-41: it spends the `media` budget,
+     * as a title's detail does). Null when nothing is waiting.
+     */
+    var allSeasonsRetryAt by mutableStateOf<Instant?>(null)
         private set
 
     /** The copy that would lose its last season, awaiting "Remove this copy?". */
@@ -169,7 +178,13 @@ class LibraryItemDetailViewModel @Inject constructor(
 
     /** Gives [copy] every season the catalog lists. */
     fun addAllSeasons(copy: LibraryItemImpl): Job = updateSeasons {
-        store.updateOwnedSeasons(copy.id, ownedSeasons = null, selectAllSeasons = true)
+        try {
+            store.updateOwnedSeasons(copy.id, ownedSeasons = null, selectAllSeasons = true)
+            allSeasonsRetryAt = null
+        } catch (e: ApiError.RateLimited) {
+            allSeasonsRetryAt = e.nextAllowedAt
+            throw e
+        }
     }
 
     fun addSeason(copy: LibraryItemImpl, seasonNumber: Int): Job = updateSeasons {

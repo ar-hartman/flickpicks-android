@@ -125,7 +125,7 @@ class AuthNetworkTest {
             net.api<SecurityApi>().verifyTOTP(MFAVerifyRequest("000000"))
         }.exceptionOrNull()
 
-        assertEquals(ApiError.Http(401, "invalid_code", "invalid_code"), error)
+        assertEquals(ApiError.Http(401, null, "invalid_code"), error)
         assertEquals(1, server.requestCount)
         assertEquals("access-1", net.tokenStore.accessToken())
         assertEquals("refresh-1", net.tokenStore.refreshToken())

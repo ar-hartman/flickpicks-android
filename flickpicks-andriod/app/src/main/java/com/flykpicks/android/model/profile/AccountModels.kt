@@ -244,7 +244,6 @@ data class FeatureFlagsDTO(val flags: Map<String, Boolean>)
 
 /** A key missing from the server map is treated as disabled. */
 object FeatureFlagKey {
-    const val ACCOUNT_RECOVERY_ENABLED = "accountRecoveryEnabled"
     const val PROFILE_HEADER_ENABLED = "profile_header_enabled"
     const val PROFILE_APPEARANCE_ENABLED = "profile_appearance_enabled"
     const val PROFILE_PAYMENT_WALLET = "profile_payment_wallet_enabled"

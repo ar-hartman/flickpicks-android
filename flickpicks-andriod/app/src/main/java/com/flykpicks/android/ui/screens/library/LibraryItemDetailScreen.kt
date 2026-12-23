@@ -54,12 +54,14 @@ import com.flykpicks.android.ui.components.GroupedDivider
 import com.flykpicks.android.ui.components.LoadErrorNotice
 import com.flykpicks.android.ui.components.TopBandDefaults
 import com.flykpicks.android.ui.components.TopBandWithBack
+import com.flykpicks.android.ui.components.rememberSecondsUntil
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.SerifFamily
 import com.flykpicks.android.util.DateFormatting
 import java.text.NumberFormat
+import java.time.Instant
 import java.util.Currency
 import java.util.Locale
 
@@ -85,6 +87,7 @@ fun LibraryItemDetailScreen(
         seasons = viewModel.seasons,
         seasonsLoading = viewModel.seasonsLoading,
         isUpdating = viewModel.isUpdating,
+        allSeasonsRetryAt = viewModel.allSeasonsRetryAt,
         onBack = onBack,
         onRetry = { viewModel.load() },
         onEdit = { viewModel.startEditing(it) },
@@ -123,6 +126,7 @@ internal fun LibraryItemDetailContent(
     seasons: List<SeasonSummaryDTO>,
     seasonsLoading: Boolean,
     isUpdating: Boolean,
+    allSeasonsRetryAt: Instant? = null,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onEdit: (LibraryItemImpl) -> Unit,
@@ -155,6 +159,7 @@ internal fun LibraryItemDetailContent(
                             isOwned = { library.isSeasonOwned(it, titleId) },
                             copies = copies,
                             isUpdating = isUpdating,
+                            allSeasonsRetryAt = allSeasonsRetryAt,
                             onOpenSeason = onOpenSeason,
                             onAddAllSeasons = onAddAllSeasons,
                         )
@@ -260,9 +265,12 @@ private fun SeasonsSection(
     isOwned: (Int) -> Boolean,
     copies: List<LibraryItemImpl>,
     isUpdating: Boolean,
+    allSeasonsRetryAt: Instant?,
     onOpenSeason: (Int) -> Unit,
     onAddAllSeasons: (LibraryItemImpl) -> Unit,
 ) {
+    // "Add All Seasons" spends the TMDB budget; after a 429 it waits for the server's deadline (DEC-41).
+    val canAddAll = !isUpdating && rememberSecondsUntil(allSeasonsRetryAt) == 0
     GroupedDivider(Modifier.padding(vertical = 6.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         SectionTitle("Seasons")
@@ -281,10 +289,10 @@ private fun SeasonsSection(
                 copies.forEach { copy ->
                     Row(
                         Modifier
-                            .alpha(if (isUpdating) 0.4f else 1f)
+                            .alpha(if (canAddAll) 1f else 0.4f)
                             .clip(CircleShape)
                             .background(FlykColors.GroupedCard)
-                            .clickable(enabled = !isUpdating, role = Role.Button) { onAddAllSeasons(copy) }
+                            .clickable(enabled = canAddAll, role = Role.Button) { onAddAllSeasons(copy) }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,

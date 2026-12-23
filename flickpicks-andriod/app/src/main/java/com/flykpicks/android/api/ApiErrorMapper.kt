@@ -17,8 +17,13 @@ class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
 
     /**
      * 429 becomes [ApiError.RateLimited] with a deadline from (in order) the envelope's
-     * `nextAllowedAt`, the `Retry-After` header, or a default — clamped to [1s, 15m] because
-     * servers can misreport and a bad value must not disable a submit button for hours.
+     * `nextAllowedAt`, the `Retry-After` header, or a default — clamped to [1s, 24h] because
+     * servers can misreport. The ceiling sits above the server's real locks, or the app would say a
+     * lock lifts before it does: the reset-code lock (`otp_locked`) and the password re-check lock
+     * last an hour, and the SMS caps are daily. It was 15 minutes, so a 1-hour lock read 45 minutes
+     * early (found with CLI-01; iOS made the same change).
+     * Any other status carries the envelope's `code` and `message`, or neither when the body
+     * isn't the envelope. A message that is only the code is dropped ([readableMessage]).
      */
     fun httpError(status: Int, body: String?, retryAfter: String?): ApiError {
         val envelope = body?.takeIf { it.isNotBlank() }?.let(::parseEnvelope)
@@ -26,13 +31,14 @@ class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
         if (status == 429) {
             return ApiError.RateLimited(
                 code = envelope?.code ?: "rate_limited",
-                serverMessage = envelope?.message,
+                serverMessage = envelope?.readableMessage,
                 nextAllowedAt = rateLimitDeadline(envelope?.nextAllowedAt, retryAfter),
             )
         }
-        if (body.isNullOrEmpty()) return ApiError.Http(status, null, null)
-        if (envelope?.code != null) return ApiError.Http(status, envelope.message, envelope.code)
-        return ApiError.Http(status, body, null)
+        if (envelope?.code != null) return ApiError.Http(status, envelope.readableMessage, envelope.code)
+        // Not the envelope: the load balancer's 403, an HTML page from a proxy, a bare
+        // `{"error": …}`. Its text was never written for people, so none of it is shown (CLI-05).
+        return ApiError.Http(status, null, null)
     }
 
     /** Maps a transport/decoding exception. Unknown throwables (incl. cancellation) pass through. */
@@ -45,6 +51,15 @@ class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
         is IOException -> ApiError.NetworkUnavailable
         else -> t
     }
+
+    /**
+     * The envelope's message when it is written for people: not blank, and not just the code. The
+     * server sends some refusals with the bare code as the message: all four of sign-in MFA's
+     * (`invalid_mfa_code` and the rest), seen against a live server in CLI-01, so a wrong code read
+     * "invalid_mfa_code" (CLI-43). With no message, the caller's own words or the status's show.
+     */
+    private val ApiErrorEnvelope.readableMessage: String?
+        get() = message?.takeIf { it.isNotBlank() && it.trim() != code }
 
     private fun parseEnvelope(body: String): ApiErrorEnvelope? =
         try {
@@ -66,7 +81,7 @@ class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
 
     private companion object {
         val RATE_LIMIT_MIN: Duration = Duration.ofSeconds(1)
-        val RATE_LIMIT_MAX: Duration = Duration.ofMinutes(15)
+        val RATE_LIMIT_MAX: Duration = Duration.ofHours(24)
         val RATE_LIMIT_DEFAULT: Duration = Duration.ofSeconds(30)
     }
 }

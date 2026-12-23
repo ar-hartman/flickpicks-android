@@ -12,6 +12,7 @@ import com.flykpicks.android.testing.DISPUTES_PATH
 import com.flykpicks.android.testing.FILE_DISPUTE_PATH
 import com.flykpicks.android.testing.ORDERS_PATH
 import com.flykpicks.android.testing.Routes
+import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.disputeDetailJson
 import com.flykpicks.android.testing.disputeJson
@@ -260,7 +261,7 @@ class DisputeViewModelsTest {
         routes.on(orderPath("o9"), status(500), json(orderDetailJson("o9")))
         val vm = form(orderId = "o9")
         eventually { !vm.isLoadingFixedOrder }
-        assertEquals("Request failed.", vm.fixedOrderError)
+        assertEquals(SERVER_FAILURE, vm.fixedOrderError)
 
         vm.retry().await()
 
