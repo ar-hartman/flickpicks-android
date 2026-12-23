@@ -46,15 +46,18 @@ object ApiClient {
 
     /**
      * Client for API calls. Pass [tokenStore] + [authenticator] for the main client; omit both
-     * for the refresh client (which must never recurse into refresh itself).
+     * for the refresh client (which must never recurse into refresh itself). [updateGate] goes
+     * first, so a build told to update sends nothing more (DEC-36).
      */
     fun apiClient(
         base: OkHttpClient,
         telemetry: TelemetrySession,
+        updateGate: AppUpdateGate,
         tokenStore: TokenStore? = null,
         authenticator: Authenticator? = null,
         debugLogging: Boolean = false,
     ): OkHttpClient = base.newBuilder().apply {
+        addInterceptor(AppUpdateInterceptor(updateGate))
         addInterceptor(TelemetryInterceptor(telemetry))
         tokenStore?.let { addInterceptor(AuthInterceptor(it)) }
         authenticator?.let(::authenticator)
@@ -71,15 +74,18 @@ object ApiClient {
     /**
      * Client for image loading (Coil). The bearer token and the telemetry headers go only to
      * [apiBaseUrl]'s origin; a 401 there refreshes like any API call. Catalog images (posters and
-     * backdrops) are on the CDN, a different origin, so they load with neither (CLI-24).
+     * backdrops) are on the CDN, a different origin, so they load with neither (CLI-24). The
+     * update gate covers only the API's origin too.
      */
     fun imageClient(
         base: OkHttpClient,
         telemetry: TelemetrySession,
+        updateGate: AppUpdateGate,
         tokenStore: TokenStore,
         authenticator: Authenticator,
         apiBaseUrl: HttpUrl,
     ): OkHttpClient = base.newBuilder()
+        .addInterceptor(AppUpdateInterceptor(updateGate, onlyOrigin = apiBaseUrl))
         .addInterceptor(TelemetryInterceptor(telemetry, onlyOrigin = apiBaseUrl))
         .addInterceptor(AuthInterceptor(tokenStore, onlyOrigin = apiBaseUrl))
         .authenticator(authenticator)

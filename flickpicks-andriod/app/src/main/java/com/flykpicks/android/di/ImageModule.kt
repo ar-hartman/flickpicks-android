@@ -6,6 +6,7 @@ import coil3.network.NetworkFetcher
 import coil3.network.okhttp.asNetworkClient
 import com.flykpicks.android.AppConfig
 import com.flykpicks.android.api.ApiClient
+import com.flykpicks.android.api.AppUpdateGate
 import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.api.TokenAuthenticator
 import com.flykpicks.android.image.CatalogImageNetworkClient
@@ -35,9 +36,11 @@ object ImageModule {
     fun provideImageClient(
         @BaseHttpClient base: OkHttpClient,
         telemetry: TelemetrySession,
+        updateGate: AppUpdateGate,
         tokenStore: TokenStore,
         authenticator: TokenAuthenticator,
-    ): OkHttpClient = ApiClient.imageClient(base, telemetry, tokenStore, authenticator, AppConfig.apiBaseHttpUrl)
+    ): OkHttpClient =
+        ApiClient.imageClient(base, telemetry, updateGate, tokenStore, authenticator, AppConfig.apiBaseHttpUrl)
 
     /** The app's Coil singleton (`FlykPicksApp.newImageLoader`). Memory and disk caches are Coil's defaults. */
     @Provides

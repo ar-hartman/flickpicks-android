@@ -7,9 +7,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.flykpicks.android.api.AppUpdateGate
 import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.ui.navigation.RootNavigation
 import com.flykpicks.android.ui.screens.auth.AuthViewModel
+import com.flykpicks.android.ui.screens.update.UpdateRequiredGate
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -18,6 +20,8 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var toastStore: ToastStore
+
+    @Inject lateinit var updateGate: AppUpdateGate
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,7 +35,8 @@ class MainActivity : ComponentActivity() {
             FlykPicksTheme {
                 // Activity-scoped: the shell and every auth screen share it.
                 val authViewModel: AuthViewModel = hiltViewModel()
-                RootNavigation(authViewModel, toastStore)
+                // A build the server has refused shows only the update screen (DEC-36).
+                UpdateRequiredGate(updateGate) { RootNavigation(authViewModel, toastStore) }
             }
         }
     }

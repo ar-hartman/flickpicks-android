@@ -23,7 +23,8 @@ import java.io.IOException
  *   any other. Only the auth filter's own codes, or a 401 without one, refresh.
  * - Otherwise refresh once — serialized, so concurrent 401s share a single refresh — and retry
  *   the request with the new token. A request is retried at most once.
- * - Refresh rejected by the server (4xx) → clear the session and emit [SessionEvent.Ended].
+ * - Refresh rejected by the server (4xx) → clear the session and emit [SessionEvent.Ended]. Not a
+ *   426 (`app_update_required`, DEC-36): the build must update, so the session is kept.
  * - Refresh failed for transport reasons (offline, 5xx, bad body) → keep the session and let the
  *   original 401 surface. iOS logs the user out here (ios-gaps.md G2).
  *
@@ -80,6 +81,9 @@ class TokenAuthenticator(
                     tokenStore.save(tokens.accessToken, tokens.refreshToken, tokens.userId)
                     RefreshResult.Refreshed(tokens.accessToken)
                 }
+                // The build is too old (DEC-36), not the refresh token: keep the session, so the user
+                // is still signed in after updating. The refresh client's update gate trips on it.
+                response.code() == UPDATE_REQUIRED_STATUS -> RefreshResult.Unavailable
                 response.code() in 400..499 -> RefreshResult.Rejected
                 else -> RefreshResult.Unavailable
             }

@@ -10,6 +10,15 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 
+/**
+ * The envelope's message when it is written for people: not blank, and not just the code. The
+ * server sends some refusals with the bare code as the message: all four of sign-in MFA's
+ * (`invalid_mfa_code` and the rest), seen against a live server in CLI-01, so a wrong code read
+ * "invalid_mfa_code" (CLI-43). With no message, the caller's own words or the status's show.
+ */
+internal val ApiErrorEnvelope.readableMessage: String?
+    get() = message?.takeIf { it.isNotBlank() && it.trim() != code }
+
 /** Translates HTTP responses and transport exceptions into [ApiError]s (iOS `APIClient.httpError`). */
 class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
 
@@ -51,15 +60,6 @@ class ApiErrorMapper(moshi: Moshi, private val clock: Clock) {
         is IOException -> ApiError.NetworkUnavailable
         else -> t
     }
-
-    /**
-     * The envelope's message when it is written for people: not blank, and not just the code. The
-     * server sends some refusals with the bare code as the message: all four of sign-in MFA's
-     * (`invalid_mfa_code` and the rest), seen against a live server in CLI-01, so a wrong code read
-     * "invalid_mfa_code" (CLI-43). With no message, the caller's own words or the status's show.
-     */
-    private val ApiErrorEnvelope.readableMessage: String?
-        get() = message?.takeIf { it.isNotBlank() && it.trim() != code }
 
     private fun parseEnvelope(body: String): ApiErrorEnvelope? =
         try {

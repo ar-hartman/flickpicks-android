@@ -3,6 +3,7 @@ package com.flykpicks.android.di
 import com.flykpicks.android.AppConfig
 import com.flykpicks.android.BuildConfig
 import com.flykpicks.android.api.ApiClient
+import com.flykpicks.android.api.AppUpdateGate
 import com.flykpicks.android.api.ApiErrorMapper
 import com.flykpicks.android.api.SessionEvents
 import com.flykpicks.android.api.TelemetrySession
@@ -55,7 +56,8 @@ object NetworkModule {
     fun provideRefreshClient(
         @BaseHttpClient base: OkHttpClient,
         telemetry: TelemetrySession,
-    ): OkHttpClient = ApiClient.apiClient(base, telemetry, debugLogging = BuildConfig.DEBUG)
+        updateGate: AppUpdateGate,
+    ): OkHttpClient = ApiClient.apiClient(base, telemetry, updateGate, debugLogging = BuildConfig.DEBUG)
 
     @Provides
     @Singleton
@@ -72,15 +74,16 @@ object NetworkModule {
         moshi: Moshi,
     ): TokenAuthenticator = TokenAuthenticator(tokenStore, deviceIdProvider, refreshApi, sessionEvents, moshi)
 
-    /** The client every app API uses: telemetry + bearer token + refresh on 401. */
+    /** The client every app API uses: update gate + telemetry + bearer token + refresh on 401. */
     @Provides
     @Singleton
     fun provideApiClient(
         @BaseHttpClient base: OkHttpClient,
         telemetry: TelemetrySession,
+        updateGate: AppUpdateGate,
         tokenStore: TokenStore,
         authenticator: TokenAuthenticator,
-    ): OkHttpClient = ApiClient.apiClient(base, telemetry, tokenStore, authenticator, BuildConfig.DEBUG)
+    ): OkHttpClient = ApiClient.apiClient(base, telemetry, updateGate, tokenStore, authenticator, BuildConfig.DEBUG)
 
     @Provides
     @Singleton

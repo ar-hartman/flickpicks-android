@@ -2,6 +2,7 @@ package com.flykpicks.android.testing
 
 import com.flykpicks.android.api.ApiClient
 import com.flykpicks.android.api.ApiErrorMapper
+import com.flykpicks.android.api.AppUpdateGate
 import com.flykpicks.android.api.SessionEvents
 import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.api.TokenAuthenticator
@@ -31,16 +32,17 @@ class TestNetwork(server: MockWebServer, val clock: Clock = Clock.fixed(FIXED_NO
     val genres = GenreTranslator()
     val moshi = ApiClient.moshi()
     val telemetry = TelemetrySession(clock)
+    val updateGate = AppUpdateGate()
     val baseUrl = server.url("/base/").toString()
 
     private val base = ApiClient.baseClient()
     private val refreshApi: RefreshApi =
-        ApiClient.retrofit(baseUrl, ApiClient.apiClient(base, telemetry), moshi).create()
+        ApiClient.retrofit(baseUrl, ApiClient.apiClient(base, telemetry, updateGate), moshi).create()
 
     val authenticator = TokenAuthenticator(tokenStore, device, refreshApi, sessionEvents, moshi)
-    val client = ApiClient.apiClient(base, telemetry, tokenStore, authenticator)
+    val client = ApiClient.apiClient(base, telemetry, updateGate, tokenStore, authenticator)
     val retrofit: Retrofit = ApiClient.retrofit(baseUrl, client, moshi, ApiErrorMapper(moshi, clock))
-    val imageClient = ApiClient.imageClient(base, telemetry, tokenStore, authenticator, baseUrl.toHttpUrl())
+    val imageClient = ApiClient.imageClient(base, telemetry, updateGate, tokenStore, authenticator, baseUrl.toHttpUrl())
 
     inline fun <reified T : Any> api(): T = retrofit.create()
 

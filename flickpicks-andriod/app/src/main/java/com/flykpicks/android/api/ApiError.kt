@@ -74,6 +74,7 @@ internal fun messageForStatus(status: Int): String = when (status) {
     404 -> "That couldn't be found. It may have been removed."
     409 -> "That conflicts with a change made elsewhere. Refresh and try again."
     413 -> "That's too large to send."
+    UPDATE_REQUIRED_STATUS -> UPDATE_REQUIRED_MESSAGE
     in 500..599 -> "Something went wrong on our side. Please try again shortly."
     else -> GENERIC_ERROR_MESSAGE
 }
