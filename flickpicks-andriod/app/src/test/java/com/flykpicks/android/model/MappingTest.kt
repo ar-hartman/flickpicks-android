@@ -73,9 +73,23 @@ class MappingTest {
         assertFalse(items[0].ownsSeason(2))
         assertEquals(MediaFormat.BLURAY, items[0].format)
         assertEquals(ItemCondition.LIKE_NEW, items[0].condition)
-        // Unknown values fall back like iOS.
+        // An unknown format falls back like iOS; an unknown condition is "Not sure" (DEC-44, CLI-58).
         assertEquals(MediaFormat.DVD, items[2].format)
-        assertEquals(ItemCondition.NEW, items[2].condition)
+        assertEquals(ItemCondition.UNKNOWN, items[2].condition)
+    }
+
+    @Test
+    fun conditions_areTheServersNames_withUnknownAsNotSure() {
+        assertEquals(
+            listOf("NEW", "LIKE_NEW", "VERY_GOOD", "GOOD", "ACCEPTABLE", "UNKNOWN"),
+            ItemCondition.entries.map { it.raw },
+        )
+        assertEquals("Not sure", ItemCondition.UNKNOWN.displayName)
+        assertNull("DEFAULT is refused since LIB-03, so nothing can send it", ItemCondition.fromRaw("DEFAULT"))
+
+        val title = moshi.adapter(InventoryTitleDTO::class.java)
+            .fromJson(INVENTORY_TV_JSON.replace("\"MINT\"", "\"UNKNOWN\""))!!
+        assertEquals(ItemCondition.UNKNOWN, title.toLibraryItems(genres)[2].condition)
     }
 
     @Test

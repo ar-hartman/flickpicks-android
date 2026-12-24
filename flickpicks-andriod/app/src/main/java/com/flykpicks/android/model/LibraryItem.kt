@@ -62,8 +62,8 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
                 season = seasons?.joinToString(", "),
                 ownedSeasons = seasons,
                 format = MediaFormat.fromRaw(copy.format) ?: MediaFormat.DVD,
-                // Unknown conditions read as NEW, matching iOS (ios-gaps.md G11).
-                condition = ItemCondition.fromRaw(copy.condition) ?: ItemCondition.NEW,
+                // A condition the app has no case for is "Not sure", as the server reads one (DEC-44, CLI-58).
+                condition = ItemCondition.fromRaw(copy.condition) ?: ItemCondition.UNKNOWN,
                 appraisalValue = copy.appraisalValue,
                 appraisalSource = copy.appraisalSource,
                 dateAdded = unit.dateAdded,

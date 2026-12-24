@@ -106,7 +106,12 @@ data class AddToLibraryState(
 
     companion object {
         val DEFAULT_FORMAT = MediaFormat.BLURAY
-        val DEFAULT_CONDITION = ItemCondition.VERY_GOOD
+
+        /**
+         * "Not sure" (user, 2026-12-24, for both apps): a copy saved without touching the menu is
+         * sent as `UNKNOWN`, not as a grade nobody picked (DEC-44, CLI-58).
+         */
+        val DEFAULT_CONDITION = ItemCondition.UNKNOWN
     }
 }
 

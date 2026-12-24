@@ -191,6 +191,38 @@ class LibraryItemDetailViewModelTest {
         assertEquals(ItemCondition.VERY_GOOD, copy("heat-dvd").condition)
     }
 
+    /** CLI-58: a "Not sure" copy used to show as New, and changing its format sent `NEW` back. */
+    @Test
+    fun aNotSureCopy_keepsUnknownWhenOnlyItsFormatChanges_andCanBeGraded() {
+        val unsure = HEAT_DVD.copy(condition = "UNKNOWN")
+        loadLibrary(heatJson(unsure, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(
+            LIBRARY_UPDATE_PATH,
+            json(heatChangedJson(unsure.copy(format = "VHS"), HEAT_BLURAY)),
+            json(heatChangedJson(unsure.copy(format = "VHS", condition = "GOOD"), HEAT_BLURAY)),
+        )
+
+        assertEquals(ItemCondition.UNKNOWN, copy("heat-dvd").condition)
+        vm.startEditing(copy("heat-dvd"))
+        assertEquals(ItemCondition.UNKNOWN, vm.edit!!.sheet.condition)
+        vm.selectFormat(MediaFormat.VHS)
+        vm.saveEdit().await()
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.selectCondition(ItemCondition.GOOD)
+        vm.saveEdit().await()
+
+        assertEquals(
+            listOf(
+                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"UNKNOWN"}""",
+                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"GOOD"}""",
+            ),
+            routes.requestsTo(LIBRARY_UPDATE_PATH).map { it.body!!.utf8() },
+        )
+        assertEquals(ItemCondition.GOOD, copy("heat-dvd").condition)
+    }
+
     @Test
     fun aSaveThatFails_keepsTheSheetOpen_withTheReason_andTheOldValuesInTheLibrary() {
         loadLibrary()

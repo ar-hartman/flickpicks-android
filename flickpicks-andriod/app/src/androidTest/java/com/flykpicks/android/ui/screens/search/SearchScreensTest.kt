@@ -360,7 +360,23 @@ class SearchScreensTest {
 
         assertEquals(setOf(1), sheet.selectedSeasons)
         assertEquals(MediaFormat.DVD, sheet.formatOf(1))
-        assertEquals(ItemCondition.VERY_GOOD, sheet.conditionOf(1))
+        assertEquals(ItemCondition.UNKNOWN, sheet.conditionOf(1))
         assertNull(sheet.errorMessage)
+    }
+
+    /** CLI-58: the condition starts on "Not sure", and the menu offers every grade with "Not sure" last. */
+    @Test
+    fun theCondition_startsOnNotSure_andEveryGradeCanBePicked() {
+        showSheet()
+
+        compose.onNodeWithText("Not sure").assertIsDisplayed().performClick()
+        listOf("New", "Like New", "Very Good", "Good", "Acceptable").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onNodeWithText("Good").performClick()
+        assertEquals(ItemCondition.GOOD, sheet.condition)
+
+        compose.onNodeWithText("Good").performClick()
+        compose.onNodeWithText("Not sure").performClick()
+        assertEquals(ItemCondition.UNKNOWN, sheet.condition)
+        compose.onNodeWithText("Save").assertIsEnabled()
     }
 }

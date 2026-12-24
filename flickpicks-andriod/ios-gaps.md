@@ -190,7 +190,7 @@ Severity: **High** — user-visible failure in normal use · **Medium** — wron
 
 **Fix:** Fall back to `.default_` for tiers. Consider a neutral/unknown case for condition.
 
-**Android:** Currently matches iOS, so the two apps display the same thing. Revisit when iOS changes.
+**Android:** Tiers still match iOS. Conditions no longer do: since CLI-58 (2026-12-24, backend DEC-44) Android has `UNKNOWN` ("Not sure"), reads a condition it has no case for as that, and starts the add sheet on it. iOS does the same once CLI-28 is built.
 
 ### G12. Error handling depends on server message wording
 - [ ] Fixed (needs backend)

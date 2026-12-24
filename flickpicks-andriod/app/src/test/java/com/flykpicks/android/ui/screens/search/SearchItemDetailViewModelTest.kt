@@ -212,7 +212,7 @@ class SearchItemDetailViewModelTest {
         vm.save()
 
         assertEquals(
-            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"VERY_GOOD","selectAllSeasons":true}""",
+            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"UNKNOWN","selectAllSeasons":true}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
         assertEquals(FlykSource.LIBRARY_DETAIL, routes.requestsTo(LIBRARY_ADD_PATH).single().headers[FlykSource.HEADER])
@@ -229,7 +229,7 @@ class SearchItemDetailViewModelTest {
         vm.save()
 
         assertEquals(
-            """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"VERY_GOOD","selectAllSeasons":true}""",
+            """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","selectAllSeasons":true}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
         assertNull(vm.addSheet)
@@ -248,7 +248,7 @@ class SearchItemDetailViewModelTest {
 
         assertEquals(
             listOf(
-                """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"VERY_GOOD","ownedSeasons":[1,3],"selectAllSeasons":false}""",
+                """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","ownedSeasons":[1,3],"selectAllSeasons":false}""",
                 """{"mediaItemFlyksID":"peaks","format":"DVD","condition":"GOOD","ownedSeasons":[2],"selectAllSeasons":false}""",
             ),
             routes.requestsTo(LIBRARY_ADD_PATH).map { it.body!!.utf8() },
@@ -352,8 +352,27 @@ class SearchItemDetailViewModelTest {
         assertFalse(series.copy(seasonsConfirmed = true).canSave)
         assertTrue(AddToLibraryState(isTV = false).canSave)
         assertEquals(
-            listOf(AddToLibraryRequest(MediaFormat.BLURAY, ItemCondition.VERY_GOOD, seasons = null)),
+            listOf(AddToLibraryRequest(MediaFormat.BLURAY, ItemCondition.UNKNOWN, seasons = null)),
             AddToLibraryState(isTV = false, allSeasons = false).requests(),
+        )
+    }
+
+    /** CLI-58 (user, 2026-12-24): the menus start on "Not sure", so an untouched add claims no grade. */
+    @Test
+    fun aNewAdd_startsOnNotSure_forTheCopyAndForEachPickedSeason() {
+        val series = AddToLibraryState(isTV = true)
+        assertEquals(ItemCondition.UNKNOWN, series.condition)
+
+        val picked = series.withAllSeasons(false).toggling(2).toggling(1).copy(seasonsConfirmed = true)
+            .withSeasonCondition(1, ItemCondition.GOOD)
+
+        assertEquals(ItemCondition.UNKNOWN, picked.conditionOf(2))
+        assertEquals(
+            listOf(
+                AddToLibraryRequest(MediaFormat.BLURAY, ItemCondition.GOOD, seasons = listOf(1)),
+                AddToLibraryRequest(MediaFormat.BLURAY, ItemCondition.UNKNOWN, seasons = listOf(2)),
+            ),
+            picked.requests(),
         )
     }
 

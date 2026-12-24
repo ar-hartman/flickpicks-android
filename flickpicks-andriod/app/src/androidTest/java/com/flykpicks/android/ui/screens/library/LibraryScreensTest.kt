@@ -291,6 +291,24 @@ class LibraryScreensTest {
         assertEquals(1, removals)
     }
 
+    /** CLI-58: a "Not sure" copy shows as that, not as New, and can be given a grade. */
+    @Test
+    fun theEditSheet_showsANotSureCopy_andCanGradeIt() {
+        sheet = EditLibraryItemState("Heat", posterUrl = null, currentFormat = MediaFormat.DVD, currentCondition = ItemCondition.UNKNOWN)
+        compose.setContent {
+            FlykPicksTheme {
+                EditLibraryItemSheet(sheet, {}, onConditionChange = { sheet = sheet.copy(condition = it) }, onSave = {}, onCancel = {}, onRemove = {})
+            }
+        }
+
+        compose.onNodeWithText("New").assertDoesNotExist()
+        compose.onNodeWithText("Not sure").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Like New").performClick()
+
+        assertEquals(ItemCondition.LIKE_NEW, sheet.condition)
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
     @Test
     fun theEditSheet_showsAFailure_andLocksItsButtonsWhileSaving() {
         sheet = sheet.copy(format = MediaFormat.VHS, isSaving = true, errorMessage = null)

@@ -13,9 +13,8 @@ object InsightsText {
     fun format(token: String): String = MediaFormat.fromRaw(token)?.displayName
         ?: if (token == "UNKNOWN") "Not sure" else humanized(token)
 
-    /** A `MediaCondition` token; `UNKNOWN` is "Not sure" (DEC-44). */
-    fun condition(token: String): String = ItemCondition.fromRaw(token)?.displayName
-        ?: if (token == "UNKNOWN") "Not sure" else humanized(token)
+    /** A `MediaCondition` token; `UNKNOWN` is "Not sure" (DEC-44), and one the app has no case for is shown from its name. */
+    fun condition(token: String): String = ItemCondition.fromRaw(token)?.displayName ?: humanized(token)
 
     /** An `EditionTag` name, from EP-093's labels when they're loaded, else from the name. */
     fun edition(tag: String, labels: Map<String, String>): String = labels[tag] ?: humanized(tag)
