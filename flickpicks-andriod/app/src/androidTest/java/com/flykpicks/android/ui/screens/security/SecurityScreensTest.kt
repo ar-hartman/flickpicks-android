@@ -42,14 +42,17 @@ class SecurityScreensTest {
     private var backupCodeRequests = 0
     private var deletions = 0
     private var retries = 0
+    private val chosen = mutableListOf<MFAMethod>()
 
-    private fun showSecurity(status: SecurityStatus, totp: TOTPRowState = TOTPRowState()) {
+    private fun showSecurity(status: SecurityStatus, totp: TOTPRowState = TOTPRowState(), signInChoice: SignInChoiceState = SignInChoiceState()) {
         compose.setContent {
             FlykPicksTheme {
                 SecurityContent(
                     status = status,
                     totp = totp,
                     backupCodes = BackupCodesRowState(),
+                    signInChoice = signInChoice,
+                    onChooseSignInMethod = { chosen += it },
                     onOpen = { opened += it },
                     onBack = {},
                     onRetry = { retries++ },
@@ -69,8 +72,9 @@ class SecurityScreensTest {
         showSecurity(status("sms", "totp", remaining = 2))
 
         compose.onNodeWithText("Enabled").assertIsDisplayed()
-        compose.onNodeWithText("SMS").assertIsDisplayed()
-        compose.onNodeWithText("Authenticator").assertIsDisplayed()
+        // Each is listed twice: under MFA Methods and under Code at Sign-In.
+        compose.onAllNodes(hasText("SMS"))[0].assertIsDisplayed()
+        compose.onAllNodes(hasText("Authenticator"))[0].assertIsDisplayed()
         compose.onNodeWithText("2 codes remaining").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Generate a new set so you don't get locked out.").assertIsDisplayed()
         compose.onNodeWithText("PROTECT YOUR ACCOUNT").assertDoesNotExist()
@@ -105,6 +109,29 @@ class SecurityScreensTest {
 
         compose.onNodeWithText("Already regenerated recently. Try again in a few minutes.").assertIsDisplayed()
         compose.onAllNodes(hasText("Regenerate"))[0].assertIsNotEnabled()
+        // One method: nothing to choose between.
+        compose.onNodeWithText("CODE AT SIGN-IN").assertDoesNotExist()
+    }
+
+    @Test
+    fun withTwoMethods_theSignInOneIsChecked_andTheOtherCanBeChosen() {
+        // No choice made: sign-in asks for the authenticator first, as the server does.
+        showSecurity(status("email", "totp"))
+
+        compose.onNodeWithText("CODE AT SIGN-IN").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Asked for at sign-in").assertIsDisplayed()
+        // The second "Email" is the one under Code at Sign-In; the checked row can't be tapped.
+        compose.onAllNodes(hasText("Authenticator"))[1].performScrollTo().performClick()
+        compose.onAllNodes(hasText("Email"))[1].performScrollTo().performClick()
+
+        compose.runOnIdle { assertEquals(listOf(MFAMethod.EMAIL), chosen) }
+    }
+
+    @Test
+    fun aRefusedSignInChoice_saysWhy() {
+        showSecurity(status("email", "totp"), signInChoice = SignInChoiceState(errorMessage = "This method is not enrolled."))
+
+        compose.onNodeWithText("This method is not enrolled.").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -212,6 +239,7 @@ class SecurityScreensTest {
         compose.setContent {
             FlykPicksTheme {
                 MFASetupContent(
+                    email = EmailSetupState(), onSendEmailCode = {}, onEmailCodeChange = {}, onVerifyEmail = {}, onResendEmail = {},
                     sms = sms, totp = null, isGeneratingTOTP = false, totpError = null,
                     onPhoneNumberChange = {}, onSendCode = { sends++ }, onSmsCodeChange = {}, onVerifySms = {}, onResend = {},
                     onChangeNumber = { changes++ }, onGenerateTOTP = {}, onTOTPCodeChange = {}, onVerifyTOTP = {}, onBack = {},
@@ -219,16 +247,47 @@ class SecurityScreensTest {
             }
         }
 
-        compose.onNodeWithText("SEND CODE").performClick()
+        // SMS is the last card, below email and the authenticator.
+        compose.onNodeWithText("SEND CODE").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(1, sends)
             sms = sms.copy(verificationId = "v1", resendAvailableAt = Instant.now().plusSeconds(45))
         }
-        compose.onNodeWithText("Code sent to +1 555 123 4567").assertIsDisplayed()
+        compose.onNodeWithText("Code sent to +1 555 123 4567").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Resend in", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("VERIFY").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Change").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, changes) }
+    }
+
+    @Test
+    fun emailSetup_isTheFirstCard_andGoesFromSendingToTheCode_withAResendCountdown() {
+        var email by mutableStateOf(EmailSetupState())
+        var sends = 0
+        var verifies = 0
+        compose.setContent {
+            FlykPicksTheme {
+                MFASetupContent(
+                    email = email, onSendEmailCode = { sends++ }, onEmailCodeChange = {}, onVerifyEmail = { verifies++ }, onResendEmail = {},
+                    sms = SmsSetupState(), totp = null, isGeneratingTOTP = false, totpError = null,
+                    onPhoneNumberChange = {}, onSendCode = {}, onSmsCodeChange = {}, onVerifySms = {}, onResend = {},
+                    onChangeNumber = {}, onGenerateTOTP = {}, onTOTPCodeChange = {}, onVerifyTOTP = {}, onBack = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Email Codes").assertIsDisplayed()
+        compose.onNodeWithText("EMAIL ME A CODE").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(1, sends)
+            email = email.copy(verificationId = "v2", resendAvailableAt = Instant.now().plusSeconds(45))
+        }
+        compose.onNodeWithText("Code sent to your account's email address.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Resend in", substring = true).assertIsDisplayed()
         compose.onNodeWithText("VERIFY").assertIsNotEnabled()
-        compose.onNodeWithText("Change").performClick()
-        compose.runOnIdle { assertEquals(1, changes) }
+        compose.runOnIdle { email = email.copy(code = "123456") }
+        compose.onNodeWithText("VERIFY").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, verifies) }
     }
 
     @Test
@@ -236,6 +295,7 @@ class SecurityScreensTest {
         compose.setContent {
             FlykPicksTheme {
                 MFASetupContent(
+                    email = EmailSetupState(), onSendEmailCode = {}, onEmailCodeChange = {}, onVerifyEmail = {}, onResendEmail = {},
                     sms = SmsSetupState(),
                     totp = TOTPVerificationState("JBSWY3DPEHPK3PXP", "otpauth://totp/FlykPicks:ada@example.com?secret=JBSWY3DPEHPK3PXP", code = "123456"),
                     isGeneratingTOTP = false, totpError = null,

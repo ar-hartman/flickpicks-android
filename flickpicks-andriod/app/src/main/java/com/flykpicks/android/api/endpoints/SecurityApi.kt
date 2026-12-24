@@ -4,6 +4,11 @@ import com.flykpicks.android.model.profile.BackupCodesRegenerateResponse
 import com.flykpicks.android.model.profile.ChangePasswordRequest
 import com.flykpicks.android.model.profile.DeleteAccountRequest
 import com.flykpicks.android.model.profile.MFADisableRequest
+import com.flykpicks.android.model.profile.MFAEmailEnrollResponse
+import com.flykpicks.android.model.profile.MFAEmailResendRequest
+import com.flykpicks.android.model.profile.MFAEmailResendResponse
+import com.flykpicks.android.model.profile.MFAEmailVerifyRequest
+import com.flykpicks.android.model.profile.MFAPrimaryRequest
 import com.flykpicks.android.model.profile.MFASmsEnrollRequest
 import com.flykpicks.android.model.profile.MFASmsEnrollResponse
 import com.flykpicks.android.model.profile.MFASmsResendRequest
@@ -20,6 +25,7 @@ import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -52,6 +58,20 @@ interface SecurityApi {
 
     @POST("v1/users/me/mfa/totp/regenerate")
     suspend fun regenerateTOTP(): TOTPRegenerateResponse
+
+    /** EP-078: no body; the code goes to the account's verified address. */
+    @POST("v1/users/me/mfa/email/enroll")
+    suspend fun enrollEmail(): MFAEmailEnrollResponse
+
+    @POST("v1/users/me/mfa/email/verify")
+    suspend fun verifyEmail(@Body body: MFAEmailVerifyRequest): MFAVerifyResponse
+
+    @POST("v1/users/me/mfa/email/resend")
+    suspend fun resendEmail(@Body body: MFAEmailResendRequest): MFAEmailResendResponse
+
+    /** EP-077: which enabled method sign-in asks for. */
+    @PUT("v1/users/me/mfa/primary")
+    suspend fun setPrimaryMFA(@Body body: MFAPrimaryRequest)
 
     /** [method] is an `MFAMethod.raw` value: `sms`, `totp` or `email`. */
     @POST("v1/users/me/mfa/{method}/disable")

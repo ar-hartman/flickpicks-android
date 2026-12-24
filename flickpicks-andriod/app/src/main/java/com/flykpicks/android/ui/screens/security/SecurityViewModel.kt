@@ -39,6 +39,9 @@ data class SecurityStatus(
             MFAMethod.TOTP.takeIf { mfa?.totpEnabled == true },
         )
 
+    /** "Code at Sign-In" is offered once there is more than one method to pick from (CLI-07). */
+    val showsSignInChoice: Boolean get() = enabledMethods.size > 1
+
     /**
      * Offer to set up two-factor when nothing is on. iOS asks for an empty method list, which
      * misses an account whose methods were all switched off (operator reset), since the server
@@ -46,6 +49,14 @@ data class SecurityStatus(
      */
     val showsSetupPrompt: Boolean get() = mfa != null && !isMFAEnabled
 }
+
+/** What sign-in asks for, by method, for "Sign-in will ask for …". */
+internal val MFAMethod.signInCode: String
+    get() = when (this) {
+        MFAMethod.TOTP -> "a code from your authenticator app"
+        MFAMethod.EMAIL -> "a code sent to your email"
+        MFAMethod.SMS -> "a code sent by text message"
+    }
 
 /** The password sheet that turns a method off (iOS `DisableMethodSheet`). */
 data class DisableMethodState(
@@ -112,6 +123,13 @@ class SecurityViewModel @Inject constructor(
     var deleting by mutableStateOf<DeleteAccountState?>(null)
         private set
 
+    // Which method sign-in asks for (CLI-07).
+    /** The method being made the sign-in one, while the request runs. */
+    var choosingSignInMethod by mutableStateOf<MFAMethod?>(null)
+        private set
+    var signInMethodError by mutableStateOf<String?>(null)
+        private set
+
     /** Each time the screen comes into view, as iOS's `.task` does. */
     fun load(): Job = viewModelScope.launch { reloadStatus() }
 
@@ -157,6 +175,30 @@ class SecurityViewModel @Inject constructor(
         } catch (e: Exception) {
             disabling = disabling?.copy(isSubmitting = false, errorMessage = e.userFacingMessage)
         }
+    }
+
+    // MARK: Code at sign-in
+
+    /**
+     * Makes [method] the one sign-in asks for (EP-077). Every method stays on, so no password.
+     * The list is read again either way: a method turned off elsewhere meanwhile is refused and
+     * drops out of it.
+     */
+    fun chooseSignInMethod(method: MFAMethod): Job = viewModelScope.launch {
+        val mfa = status.mfa ?: return@launch
+        if (choosingSignInMethod != null || mfa.signInMethod == method) return@launch
+        choosingSignInMethod = method
+        signInMethodError = null
+        try {
+            security.setPrimary(method)
+            toasts.show("Sign-in will ask for ${method.signInCode}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            signInMethodError = e.userFacingMessage
+        }
+        reloadStatus()
+        choosingSignInMethod = null
     }
 
     // MARK: Authenticator

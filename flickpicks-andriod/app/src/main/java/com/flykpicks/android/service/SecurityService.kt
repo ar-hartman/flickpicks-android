@@ -6,8 +6,13 @@ import com.flykpicks.android.model.profile.BackupCodesRegenerateResponse
 import com.flykpicks.android.model.profile.ChangePasswordRequest
 import com.flykpicks.android.model.profile.DeleteAccountRequest
 import com.flykpicks.android.model.profile.MFADisableRequest
+import com.flykpicks.android.model.profile.MFAEmailEnrollResponse
+import com.flykpicks.android.model.profile.MFAEmailResendRequest
+import com.flykpicks.android.model.profile.MFAEmailResendResponse
+import com.flykpicks.android.model.profile.MFAEmailVerifyRequest
 import com.flykpicks.android.model.profile.MFAError
 import com.flykpicks.android.model.profile.MFAMethod
+import com.flykpicks.android.model.profile.MFAPrimaryRequest
 import com.flykpicks.android.model.profile.MFASmsEnrollRequest
 import com.flykpicks.android.model.profile.MFASmsEnrollResponse
 import com.flykpicks.android.model.profile.MFASmsResendRequest
@@ -71,6 +76,29 @@ class SecurityService @Inject constructor(private val api: SecurityApi) {
     suspend fun regenerateTOTP(): TOTPRegenerateResponse =
         mapMfaErrors(rateLimited = { MFAError.TOTPRegenerateRateLimited(it.nextAllowedAt) }) { api.regenerateTOTP() }
 
+    /**
+     * Emails a code to the account's own verified address (EP-078). Admin accounts are refused
+     * while email would be their only method ([MFAError.StrongerFactorRequired]).
+     */
+    suspend fun enrollEmail(): MFAEmailEnrollResponse =
+        mapMfaErrors(rateLimited = { MFAError.SmsSendLimited(it.nextAllowedAt) }) { api.enrollEmail() }
+
+    /** Returns backup codes; show them once. */
+    suspend fun verifyEmail(verificationId: String, code: String): MFAVerifyResponse =
+        mapMfaErrors { api.verifyEmail(MFAEmailVerifyRequest(verificationId, code)) }
+
+    /** Shares SMS's resend limit (BACKEND_SPEC EP-052–062). */
+    suspend fun resendEmail(verificationId: String): MFAEmailResendResponse =
+        mapMfaErrors(rateLimited = { MFAError.SmsResendRateLimited(it.nextAllowedAt) }) {
+            api.resendEmail(MFAEmailResendRequest(verificationId))
+        }
+
+    /**
+     * Makes [method] the one sign-in asks for (EP-077). It must be on; no password, since every
+     * method stays on. A method turned off meanwhile fails as [MFAError.DisableNotEnrolled].
+     */
+    suspend fun setPrimary(method: MFAMethod) = mapMfaErrors { api.setPrimaryMFA(MFAPrimaryRequest(method.raw)) }
+
     /** The server stops trusting every device when a method is turned off. */
     suspend fun disable(method: MFAMethod, password: String) =
         mapMfaErrors { api.disableMFA(method.raw, MFADisableRequest(password)) }
@@ -133,6 +161,7 @@ internal fun mfaError(e: ApiError.Http): Throwable = when (e.serverCode) {
     "last_method_cannot_disable" -> MFAError.DisableLastMethod
     "method_not_enabled" -> MFAError.DisableNotEnrolled
     "stronger_factor_required" -> MFAError.StrongerFactorRequired
+    "email_not_verified" -> MFAError.EmailNotVerified
     // The rest of the MFA table (`invalid_request`, `unknown_method`, `user_not_found`) carries a
     // code or a developer's note as its message, not something to show.
     "invalid_request", "unknown_method", "user_not_found" -> MFAError.Unexpected

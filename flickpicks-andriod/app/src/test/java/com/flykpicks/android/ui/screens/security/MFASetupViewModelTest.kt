@@ -1,5 +1,8 @@
 package com.flykpicks.android.ui.screens.security
 
+import com.flykpicks.android.testing.EMAIL_ENROLL_PATH
+import com.flykpicks.android.testing.EMAIL_RESEND_PATH
+import com.flykpicks.android.testing.EMAIL_VERIFY_PATH
 import com.flykpicks.android.testing.FIXED_NOW
 import com.flykpicks.android.testing.MFA_STATUS_PATH
 import com.flykpicks.android.testing.Routes
@@ -173,6 +176,101 @@ class MFASetupViewModelTest {
         runBlocking { viewModel.sendSmsCode().join() }
         assertEquals("Check the phone number, including its country code (for example +1).", viewModel.sms.errorMessage)
         assertNull(viewModel.sms.verificationId)
+    }
+
+    // MARK: Email (CLI-07)
+
+    /** A code has been emailed to the account's address. */
+    private fun emailSent() = viewModel().also {
+        routes.on(EMAIL_ENROLL_PATH, json("""{"verificationId":"v2"}"""))
+        runBlocking { it.sendEmailCode().join() }
+    }
+
+    @Test
+    fun emailingACode_sendsNoAddress_andTheRightCodeShowsTheBackupCodes() {
+        val viewModel = emailSent()
+        assertEquals("", routes.bodyOf(EMAIL_ENROLL_PATH))
+        assertEquals("v2", viewModel.email.verificationId)
+        assertEquals(FIXED_NOW.plusSeconds(60), viewModel.email.resendAvailableAt)
+
+        // A second tap while the code is out sends nothing more.
+        runBlocking { viewModel.sendEmailCode().join() }
+        assertEquals(1, routes.requestsTo(EMAIL_ENROLL_PATH).size)
+
+        routes.on(EMAIL_VERIFY_PATH, json(backupCodesJson("DDDD-4444")))
+        viewModel.onEmailCodeChange("12 34 56")
+        assertTrue(viewModel.email.canVerify)
+        runBlocking { viewModel.verifyEmailCode().join() }
+
+        assertEquals("""{"verificationId":"v2","code":"123456"}""", routes.bodyOf(EMAIL_VERIFY_PATH))
+        assertEquals(listOf("DDDD-4444"), viewModel.backupCodes)
+        viewModel.finish()
+        assertTrue(viewModel.isDone)
+    }
+
+    @Test
+    fun aWrongEmailCode_isCleared_andTheCardStaysOnTheCode() {
+        val viewModel = emailSent()
+        routes.on(EMAIL_VERIFY_PATH, mfaRejection(400, "invalid_code"))
+
+        viewModel.onEmailCodeChange("000000")
+        runBlocking { viewModel.verifyEmailCode().join() }
+
+        assertEquals("v2", viewModel.email.verificationId)
+        assertEquals("", viewModel.email.code)
+        assertEquals("That code isn't right. Check it and try again.", viewModel.email.errorMessage)
+    }
+
+    @Test
+    fun anEmailCodeThatCantBeUsedAnyMore_goesBackToSendCode_sayingWhy() {
+        listOf(mfaRejection(410, "verification_expired") to "This code has expired. Start over to get a new one.",
+            mfaRejection(403, "verification_locked") to "Too many wrong codes. Start over to get a new one.").forEach { (rejection, message) ->
+            val viewModel = emailSent()
+            routes.on(EMAIL_VERIFY_PATH, rejection)
+
+            viewModel.onEmailCodeChange("123456")
+            runBlocking { viewModel.verifyEmailCode().join() }
+
+            assertNull(viewModel.email.verificationId)
+            assertEquals(message, viewModel.email.errorMessage)
+        }
+    }
+
+    @Test
+    fun emailResend_waitsOutItsMinute_thenTheServersLimit() {
+        val viewModel = emailSent()
+        routes.on(EMAIL_RESEND_PATH, json("""{"verificationId":"v2","sentAt":"2026-10-07T21:01:00Z"}"""), rateLimitedJson("rate_limited"))
+
+        runBlocking { viewModel.resendEmailCode().join() }
+        assertTrue(routes.requestsTo(EMAIL_RESEND_PATH).isEmpty())
+
+        clock.advance(Duration.ofSeconds(60))
+        runBlocking { viewModel.resendEmailCode().join() }
+        assertEquals("""{"verificationId":"v2"}""", routes.requestsTo(EMAIL_RESEND_PATH).single().body!!.utf8())
+        assertEquals(FIXED_NOW.plusSeconds(120), viewModel.email.resendAvailableAt)
+
+        clock.advance(Duration.ofSeconds(60))
+        runBlocking { viewModel.resendEmailCode().join() }
+        assertEquals(Instant.parse("2026-10-07T21:05:00Z"), viewModel.email.resendAvailableAt)
+        assertEquals("Resend limit reached. Try again in a few minutes.", viewModel.email.errorMessage)
+        assertEquals("v2", viewModel.email.verificationId)
+    }
+
+    @Test
+    fun emailCodesRefused_sayWhy_andStayOnSendCode() {
+        listOf(
+            mfaRejection(409, "stronger_factor_required") to "Your account needs an authenticator app or SMS alongside email. Set one up first.",
+            mfaRejection(409, "email_not_verified") to "Verify your email address first, then set up email codes.",
+        ).forEach { (rejection, message) ->
+            val viewModel = viewModel()
+            routes.on(EMAIL_ENROLL_PATH, rejection)
+
+            runBlocking { viewModel.sendEmailCode().join() }
+
+            assertNull(viewModel.email.verificationId)
+            assertFalse(viewModel.email.isSending)
+            assertEquals(message, viewModel.email.errorMessage)
+        }
     }
 
     // MARK: Backup-code warning (CLI-02)

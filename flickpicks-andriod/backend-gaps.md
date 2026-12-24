@@ -113,8 +113,8 @@ DEP-07 (P0) puts listings, orders, payment methods, membership, disputes and the
 ### B5
 **Shipped routes no client uses.** *(verified: the route diff below)*
 - **Barcode voting, flagging and alternatives.** The lookup returns `{item, status, votes, votesAgainst, alternatives, yourVote}`; `POST /v1/search/barcode/votes` and `/flags` exist (EP-029c/d). The backend's answer to wrong mappings (DEP-16) depends on clients offering these. Android reads `item` only (Plan Phase 12, "Not built").
-- **Email as an MFA factor** (`/v1/users/me/mfa/email/{enroll,resend,verify}`, MFA-13). Neither app offers it at setup (G45), though both can show and disable it.
-- **Choosing the primary factor** (`PUT /v1/users/me/mfa/primary`, MFA-09). Login challenges the primary factor first (MFA-09, done), so an account with several factors always gets the default order (email last) and can't change it from either app.
+- ~~**Email as an MFA factor** (`/v1/users/me/mfa/email/{enroll,resend,verify}`, MFA-13). Neither app offers it at setup (G45), though both can show and disable it.~~ Built in both apps 2026-12-23 (backend CLI-07 iOS, CLI-45 Android; user: "email should be another mfa type"): the setup screen's first card.
+- ~~**Choosing the primary factor** (`PUT /v1/users/me/mfa/primary`, MFA-09). Login challenges the primary factor first (MFA-09, done), so an account with several factors always gets the default order (email last) and can't change it from either app.~~ Built in both apps 2026-12-23 (same items): "Code at Sign-In" on Security, shown with two or more methods on.
 - **Inventory:** per-copy edition overrides (`PUT …/inventory/media/edition`: edition type, studio, region, disc count, out of print), `POST …/seasons/removeAll`, and `GET …/inventory/media/{id}`. Android doesn't need the last two: it removes the unit to give up a series, and reads the library a page at a time. `add` also takes a `upc` that records the exact release; Android doesn't send it after a scan, so scanned copies aren't tied to their edition. H5 proposes sending it, pending decision 12.
 - **The marketplace's own routes** (listings, seller profiles; see B3).
 

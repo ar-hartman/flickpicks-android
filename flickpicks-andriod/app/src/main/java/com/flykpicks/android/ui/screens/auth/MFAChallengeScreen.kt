@@ -94,7 +94,8 @@ private fun MFAChallengeContent(
         DecoSectionHeader(
             "Two-Factor Verification",
             Modifier.padding(top = 4.dp),
-            subtitle = "Enter the code from your authenticator app, the SMS we sent, or a backup code.",
+            // The challenge doesn't say which method it used (CLI-07), so this names each.
+            subtitle = "Enter the code from your authenticator app, the code we emailed or texted you, or a backup code.",
         )
 
         DecoTextField(

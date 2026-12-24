@@ -35,10 +35,25 @@ data class SmsSetupState(
     val canVerify: Boolean get() = code.length == TOTPVerificationState.CODE_LENGTH && !isVerifying
 }
 
+/** The email card (CLI-07): a code to the account's own address, then the code. */
+data class EmailSetupState(
+    /** Set once a code has been sent; the card then asks for it. */
+    val verificationId: String? = null,
+    val code: String = "",
+    val isSending: Boolean = false,
+    val isVerifying: Boolean = false,
+    val isResending: Boolean = false,
+    /** No resend before then. */
+    val resendAvailableAt: Instant? = null,
+    val errorMessage: String? = null,
+) {
+    val canVerify: Boolean get() = code.length == TOTPVerificationState.CODE_LENGTH && !isVerifying
+}
+
 /**
- * Blueprint §8.4 / §10.12, iOS `MFASetupView`: enroll SMS (number → code) or an authenticator app
- * (QR code and secret → code). Either ends by showing a new set of backup codes once; then the
- * screen closes, as iOS's does since 2026-12-22 (CLI-02).
+ * Blueprint §8.4 / §10.12, iOS `MFASetupView`: enroll email (a code to the account's address),
+ * an authenticator app (QR code and secret → code) or SMS (number → code). Each ends by showing a
+ * new set of backup codes once; then the screen closes, as iOS's does since 2026-12-22 (CLI-02).
  *
  * Actions return their [Job] so tests can wait for them; the UI ignores it.
  */
@@ -50,6 +65,9 @@ class MFASetupViewModel @Inject constructor(
 ) : ViewModel() {
 
     var sms by mutableStateOf(SmsSetupState())
+        private set
+
+    var email by mutableStateOf(EmailSetupState())
         private set
 
     var isGeneratingTOTP by mutableStateOf(false)
@@ -160,6 +178,64 @@ class MFASetupViewModel @Inject constructor(
             SmsSetupState(phoneNumber = sms.phoneNumber, errorMessage = error.userMessage)
         } else {
             sms.copy(errorMessage = error.userFacingMessage)
+        }
+
+    // MARK: Email
+
+    fun onEmailCodeChange(value: String) {
+        if (!email.isVerifying) email = email.copy(code = value.filter(Char::isDigit).take(TOTPVerificationState.CODE_LENGTH), errorMessage = null)
+    }
+
+    /** Sends a code to the account's address. Resend waits a minute from here, as SMS does. */
+    fun sendEmailCode(): Job = viewModelScope.launch {
+        if (email.isSending || email.verificationId != null) return@launch
+        email = email.copy(isSending = true, errorMessage = null)
+        email = try {
+            val verificationId = security.enrollEmail().verificationId
+            EmailSetupState(verificationId = verificationId, resendAvailableAt = clock.instant() + RESEND_WAIT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            email.copy(isSending = false, errorMessage = e.userFacingMessage)
+        }
+    }
+
+    fun verifyEmailCode(): Job = viewModelScope.launch {
+        val verificationId = email.verificationId ?: return@launch
+        if (!email.canVerify) return@launch
+        email = email.copy(isVerifying = true, errorMessage = null)
+        try {
+            backupCodes = security.verifyEmail(verificationId, email.code).backupCodes
+            email = email.copy(isVerifying = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            email = emailFailed(e).copy(isVerifying = false, code = "")
+        }
+    }
+
+    fun resendEmailCode(): Job = viewModelScope.launch {
+        val verificationId = email.verificationId ?: return@launch
+        if (email.isResending || email.resendAvailableAt?.isAfter(clock.instant()) == true) return@launch
+        email = email.copy(isResending = true, errorMessage = null)
+        email = try {
+            security.resendEmail(verificationId)
+            email.copy(isResending = false, code = "", resendAvailableAt = clock.instant() + RESEND_WAIT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: MFAError.SmsResendRateLimited) {
+            email.copy(isResending = false, resendAvailableAt = e.until, errorMessage = e.userMessage)
+        } catch (e: Exception) {
+            emailFailed(e).copy(isResending = false)
+        }
+    }
+
+    /** A code that can't be used any more sends the card back to "Send Code", saying why. */
+    private fun emailFailed(error: Exception): EmailSetupState =
+        if (error is MFAError.SetupExpired || error is MFAError.SetupLocked) {
+            EmailSetupState(errorMessage = error.userMessage)
+        } else {
+            email.copy(errorMessage = error.userFacingMessage)
         }
 
     // MARK: Authenticator app

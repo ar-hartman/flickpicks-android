@@ -4,6 +4,7 @@ import com.flykpicks.android.api.SessionEvent
 import com.flykpicks.android.model.profile.MFAMethod
 import com.flykpicks.android.testing.BACKUP_CODES_PATH
 import com.flykpicks.android.testing.DELETE_ACCOUNT_PATH
+import com.flykpicks.android.testing.MFA_PRIMARY_PATH
 import com.flykpicks.android.testing.MFA_STATUS_PATH
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.SERVER_FAILURE
@@ -103,6 +104,63 @@ class SecurityViewModelTest {
         assertTrue(reset.status.showsSetupPrompt)
         assertFalse(reset.status.isMFAEnabled)
         assertTrue(reset.status.enabledMethods.isEmpty())
+    }
+
+    // MARK: Code at sign-in (CLI-07)
+
+    @Test
+    fun theSignInMethod_isTheChosenOne_orElseTheServersOrder() {
+        fun signIn(json: String) = loaded(json).status
+
+        // No choice: authenticator, then SMS, then email.
+        assertEquals(MFAMethod.TOTP, signIn(mfaStatusJson("email", "totp", "sms")).mfa?.signInMethod)
+        assertEquals(MFAMethod.SMS, signIn(mfaStatusJson("email", "sms")).mfa?.signInMethod)
+        assertEquals(MFAMethod.EMAIL, signIn(mfaStatusJson("email", "totp", primary = "email")).mfa?.signInMethod)
+        // A choice naming a method that is off is ignored, as the server ignores it.
+        assertEquals(MFAMethod.EMAIL, signIn(mfaStatusJson("email", off = listOf("totp"), primary = "totp")).mfa?.signInMethod)
+
+        assertTrue(signIn(mfaStatusJson("email", "totp")).showsSignInChoice)
+        assertFalse("one method: nothing to choose", signIn(mfaStatusJson("email")).showsSignInChoice)
+    }
+
+    @Test
+    fun choosingASignInMethod_putsIt_saysSo_andReloads() {
+        val viewModel = loaded(mfaStatusJson("email", "totp"))
+        routes.on(MFA_PRIMARY_PATH, json("{}"))
+        routes.on(MFA_STATUS_PATH, json(mfaStatusJson("email", "totp", primary = "email")))
+
+        runBlocking { viewModel.chooseSignInMethod(MFAMethod.EMAIL).join() }
+
+        val request = routes.requestsTo(MFA_PRIMARY_PATH).single()
+        assertEquals("PUT", request.method)
+        assertEquals("""{"method":"email"}""", request.body!!.utf8())
+        assertEquals(MFAMethod.EMAIL, viewModel.status.mfa?.signInMethod)
+        assertEquals(ToastMessage("Sign-in will ask for a code sent to your email"), toasts.current.value)
+        assertNull(viewModel.choosingSignInMethod)
+        assertNull(viewModel.signInMethodError)
+    }
+
+    @Test
+    fun choosingTheMethodAlreadyAskedFor_sendsNothing() {
+        val viewModel = loaded(mfaStatusJson("email", "totp"))
+
+        runBlocking { viewModel.chooseSignInMethod(MFAMethod.TOTP).join() }
+
+        assertTrue(routes.requestsTo(MFA_PRIMARY_PATH).isEmpty())
+    }
+
+    @Test
+    fun aMethodTurnedOffMeanwhile_isRefused_saysWhy_andDropsOut() {
+        val viewModel = loaded(mfaStatusJson("email", "totp"))
+        routes.on(MFA_PRIMARY_PATH, mfaRejection(409, "method_not_enabled"))
+        routes.on(MFA_STATUS_PATH, json(mfaStatusJson("totp", off = listOf("email"))))
+
+        runBlocking { viewModel.chooseSignInMethod(MFAMethod.EMAIL).join() }
+
+        assertEquals("This method is not enrolled.", viewModel.signInMethodError)
+        assertEquals(listOf(MFAMethod.TOTP), viewModel.status.enabledMethods)
+        assertFalse(viewModel.status.showsSignInChoice)
+        assertNull(viewModel.choosingSignInMethod)
     }
 
     @Test

@@ -26,6 +26,15 @@ data class MFAStatusDTO(
     val emailEnabled: Boolean get() = isEnabled(MFAMethod.EMAIL)
     val primaryMethod: MFAMethod? get() = methods.firstOrNull { it.primary }?.let { MFAMethod.fromRaw(it.type) }
 
+    /**
+     * The factor sign-in asks for (CLI-07): the one the user chose ([primaryMethod]) while it's on,
+     * or else the server's own order, authenticator, then SMS, then email (BACKEND_SPEC EP-077).
+     * The server ignores a choice that names a method that is off, and so does this.
+     */
+    val signInMethod: MFAMethod?
+        get() = primaryMethod?.takeIf(::isEnabled)
+            ?: listOf(MFAMethod.TOTP, MFAMethod.SMS, MFAMethod.EMAIL).firstOrNull(::isEnabled)
+
     private fun isEnabled(method: MFAMethod) =
         methods.any { it.enabled && MFAMethod.fromRaw(it.type) == method }
 }
@@ -72,6 +81,19 @@ data class MFASmsResendResponse(val verificationId: String, val sentAt: String)
 @JsonClass(generateAdapter = true)
 data class MFADisableRequest(val password: String)
 
+/**
+ * Email codes (EP-078 to EP-080) take and answer exactly what the SMS ones do. Enrolling takes no
+ * body, since the code always goes to the account's own verified address.
+ */
+typealias MFAEmailEnrollResponse = MFASmsEnrollResponse
+typealias MFAEmailVerifyRequest = MFASmsVerifyRequest
+typealias MFAEmailResendRequest = MFASmsResendRequest
+typealias MFAEmailResendResponse = MFASmsResendResponse
+
+/** EP-077. [method] is an [MFAMethod.raw] value. */
+@JsonClass(generateAdapter = true)
+data class MFAPrimaryRequest(val method: String)
+
 @JsonClass(generateAdapter = true)
 data class TOTPRegenerateResponse(val secret: String, val qrCodeUri: String)
 
@@ -113,15 +135,26 @@ sealed class MFAError(detail: String) : Exception(detail), UserFacingError {
     }
 
     data object SmsUnavailable : MFAError("sms_unavailable") {
-        override val userMessage get() = "Text messages are unavailable right now. Use an authenticator app instead."
+        override val userMessage get() = "Text messages are unavailable right now. Use email or an authenticator app instead."
     }
 
-    /** Too many codes sent for now (the server's daily caps). */
+    /** Email codes: the account's address has never been verified. */
+    data object EmailNotVerified : MFAError("email_not_verified") {
+        override val userMessage get() = "Verify your email address first, then set up email codes."
+    }
+
+    /**
+     * Too many codes sent for now (the server's daily caps). Email codes use it too: the wording
+     * doesn't name the channel.
+     */
     data class SmsSendLimited(val until: Instant) : MFAError("sms_send_rate_limited") {
         override val userMessage get() = "Too many codes have been sent. Try again later."
     }
 
-    /** Resend used up for now; [until] is when the next one may go. */
+    /**
+     * Resend used up for now; [until] is when the next one may go. Email codes share the limit
+     * and this error.
+     */
     data class SmsResendRateLimited(val until: Instant) : MFAError("sms_resend_rate_limited") {
         override val userMessage get() = "Resend limit reached. Try again in a few minutes."
     }

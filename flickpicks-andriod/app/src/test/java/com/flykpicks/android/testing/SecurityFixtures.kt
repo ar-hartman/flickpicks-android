@@ -17,6 +17,10 @@ const val TOTP_ENROLL_PATH = "v1/users/me/mfa/totp/enroll"
 const val TOTP_VERIFY_PATH = "v1/users/me/mfa/totp/verify"
 const val TOTP_REGENERATE_PATH = "v1/users/me/mfa/totp/regenerate"
 const val BACKUP_CODES_PATH = "v1/users/me/mfa/backup-codes/regenerate"
+const val EMAIL_ENROLL_PATH = "v1/users/me/mfa/email/enroll"
+const val EMAIL_VERIFY_PATH = "v1/users/me/mfa/email/verify"
+const val EMAIL_RESEND_PATH = "v1/users/me/mfa/email/resend"
+const val MFA_PRIMARY_PATH = "v1/users/me/mfa/primary"
 const val CHANGE_PASSWORD_PATH = "v1/users/changePassword"
 const val DELETE_ACCOUNT_PATH = "v1/users/delete"
 const val SESSIONS_PATH = "v1/users/me/sessions"
@@ -24,10 +28,13 @@ const val TRUSTED_DEVICES_PATH = "v1/users/me/trusted-devices"
 
 fun disablePath(method: String) = "v1/users/me/mfa/$method/disable"
 
-/** `GET v1/users/me/mfa`: [enabled] methods are on, [off] ones were enrolled once and are off. */
-fun mfaStatusJson(vararg enabled: String, off: List<String> = emptyList(), backupCodesRemaining: Int? = 8): String {
-    val methods = enabled.map { """{"type":"$it","enabled":true,"primary":false,"enrolledAt":"2026-01-01T00:00:00Z"}""" } +
-        off.map { """{"type":"$it","enabled":false,"primary":false,"enrolledAt":"2026-01-01T00:00:00Z"}""" }
+/**
+ * `GET v1/users/me/mfa`: [enabled] methods are on, [off] ones were enrolled once and are off.
+ * [primary] is the method the user chose for sign-in, on or off.
+ */
+fun mfaStatusJson(vararg enabled: String, off: List<String> = emptyList(), backupCodesRemaining: Int? = 8, primary: String? = null): String {
+    val methods = enabled.map { """{"type":"$it","enabled":true,"primary":${it == primary},"enrolledAt":"2026-01-01T00:00:00Z"}""" } +
+        off.map { """{"type":"$it","enabled":false,"primary":${it == primary},"enrolledAt":"2026-01-01T00:00:00Z"}""" }
     return """{"methods":[${methods.joinToString(",")}],"backupCodesRemaining":${backupCodesRemaining ?: "null"}}"""
 }
 

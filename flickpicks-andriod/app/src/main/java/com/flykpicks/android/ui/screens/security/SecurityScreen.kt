@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Email
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
@@ -40,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +79,8 @@ fun SecurityScreen(viewModel: SecurityViewModel, onOpen: (String) -> Unit, onBac
         status = viewModel.status,
         totp = TOTPRowState(viewModel.isRegeneratingTOTP, viewModel.isTOTPRegenerationBlocked, viewModel.totpError),
         backupCodes = BackupCodesRowState(viewModel.isRegeneratingBackupCodes, viewModel.backupCodesError),
+        signInChoice = SignInChoiceState(viewModel.choosingSignInMethod, viewModel.signInMethodError),
+        onChooseSignInMethod = { viewModel.chooseSignInMethod(it) },
         onOpen = onOpen,
         onBack = onBack,
         onRetry = { viewModel.load() },
@@ -126,11 +132,16 @@ internal data class TOTPRowState(val isRegenerating: Boolean = false, val isBloc
 
 internal data class BackupCodesRowState(val isRegenerating: Boolean = false, val errorMessage: String? = null)
 
+/** [choosing] is the method being made the sign-in one, while that runs. */
+internal data class SignInChoiceState(val choosing: MFAMethod? = null, val errorMessage: String? = null)
+
 @Composable
 internal fun SecurityContent(
     status: SecurityStatus,
     totp: TOTPRowState,
     backupCodes: BackupCodesRowState,
+    signInChoice: SignInChoiceState,
+    onChooseSignInMethod: (MFAMethod) -> Unit,
     onOpen: (String) -> Unit,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -164,6 +175,27 @@ internal fun SecurityContent(
                 }
             }
 
+            if (status.showsSignInChoice) {
+                SectionGap()
+                GroupedSectionHeader("Code at Sign-In")
+                GroupedCard {
+                    status.enabledMethods.forEachIndexed { index, method ->
+                        if (index > 0) GroupedDivider(Modifier.padding(start = 52.dp))
+                        SignInMethodRow(
+                            method,
+                            isChosen = status.mfa?.signInMethod == method,
+                            isChoosing = signInChoice.choosing == method,
+                            enabled = signInChoice.choosing == null,
+                            onClick = { onChooseSignInMethod(method) },
+                        )
+                    }
+                }
+                GroupedSectionFooter(
+                    signInChoice.errorMessage ?: "Signing in asks for a code from the checked method. A backup code works instead.",
+                    color = if (signInChoice.errorMessage != null) FlykColors.DangerRed else FlykColors.GroupedSecondaryText,
+                )
+            }
+
             SectionGap()
             GroupedSectionHeader("Backup Codes")
             GroupedCard { BackupCodesRow(status.mfa?.backupCodesRemaining, backupCodes, onBackupCodes) }
@@ -184,8 +216,7 @@ internal fun SecurityContent(
                     onClick = { onOpen(NavRoutes.MFASetup.route) },
                 )
             }
-            // iOS also offers email here, which its setup screen doesn't have (ios-gaps.md G45).
-            GroupedSectionFooter("Set up text-message codes or an authenticator app to protect your account.")
+            GroupedSectionFooter("Set up email codes or an authenticator app to protect your account.")
         }
 
         SectionGap()
@@ -253,6 +284,23 @@ private fun MethodRow(method: MFAMethod, totp: TOTPRowState, onDisable: () -> Un
             totp.errorMessage?.let {
                 Text(it, Modifier.padding(start = 52.dp, end = 16.dp, bottom = 10.dp), style = FlykType.Caption, color = FlykColors.DangerRed)
             }
+        }
+    }
+}
+
+/** One choice under "Code at Sign-In": checked when sign-in asks for it; tap to choose it. */
+@Composable
+private fun SignInMethodRow(method: MFAMethod, isChosen: Boolean, isChoosing: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    GroupedRow(
+        method.displayName,
+        modifier = Modifier.semantics { selected = isChosen },
+        icon = method.icon,
+        onClick = if (enabled && !isChosen) onClick else null,
+        chevron = false,
+    ) {
+        when {
+            isChoosing -> CircularProgressIndicator(Modifier.size(16.dp), color = FlykColors.Brass, strokeWidth = 2.dp)
+            isChosen -> Icon(Icons.Filled.Check, contentDescription = "Asked for at sign-in", tint = FlykColors.Brass, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -429,6 +477,7 @@ private fun SecurityPreview() {
             ),
             totp = TOTPRowState(errorMessage = "Already regenerated recently. Try again in a few minutes."),
             backupCodes = BackupCodesRowState(),
+            signInChoice = SignInChoiceState(), onChooseSignInMethod = {},
             onOpen = {}, onBack = {}, onRetry = {}, onDisable = {}, onRegenerateTOTP = {}, onBackupCodes = {}, onDeleteAccount = {},
         )
     }
