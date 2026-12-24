@@ -202,6 +202,23 @@ class LibraryScreensTest {
         compose.onNodeWithText("Seasons").assertDoesNotExist()
     }
 
+    /** CLI-58: under its format a "Not sure" copy says what isn't sure, as iOS does (CLI-28). */
+    @Test
+    fun aNotSureCopy_saysItsConditionIsNotSure() {
+        val unsure = LibraryState(items = listOf(heat.copy(condition = ItemCondition.UNKNOWN)), hasLoaded = true)
+        compose.setContent {
+            FlykPicksTheme {
+                LibraryItemDetailContent(
+                    titleId = "heat", library = unsure, seasons = emptyList(), seasonsLoading = false, isUpdating = false,
+                    onBack = {}, onRetry = {}, onEdit = {}, onOpenSeason = {}, onAddAllSeasons = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Condition not sure").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("New").assertDoesNotExist()
+    }
+
     // MARK: Season
 
     @Test

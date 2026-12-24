@@ -295,7 +295,7 @@ private fun ItemSection(order: OrderDetailDTO) {
         order.itemThumbnailUrl?.let { OrderThumbnail(it, 80.dp, 116.dp) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(order.displayTitle, style = FlykType.Headline, color = FlykColors.Ink)
-            val pills = listOfNotNull(order.formatEnum?.displayName, order.conditionEnum?.displayName)
+            val pills = listOfNotNull(order.formatEnum?.displayName, order.conditionEnum?.shownAlone)
             if (pills.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { pills.forEach { Pill(it) } }
             }

@@ -136,7 +136,7 @@ class AccountExtrasScreensTest {
         compose.onNodeWithText("1 owned · counting the rest").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Not sure").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Steelbook").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Blu-Ray · Not sure").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Blu-Ray · Condition not sure").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("$29.99").assertIsDisplayed()
     }
 }

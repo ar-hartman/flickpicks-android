@@ -232,7 +232,7 @@ private fun CopyRow(copy: LibraryItemImpl, onEdit: () -> Unit) {
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(copy.format.displayName, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
-            Text(copy.condition.displayName, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.55f))
+            Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.55f))
             if (copy.dateAdded != null) {
                 Text(
                     "Added ${DateFormatting.displayDate(copy.dateAdded)}",

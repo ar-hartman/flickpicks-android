@@ -251,7 +251,7 @@ private fun SeasonCopyRow(copy: LibraryItemImpl, note: String?, actions: @Compos
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(copy.format.displayName, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
-            Text(copy.condition.displayName, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
+            Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
             if (note != null) {
                 Text(note, style = FlykType.Caption.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass.copy(alpha = 0.8f))
             }

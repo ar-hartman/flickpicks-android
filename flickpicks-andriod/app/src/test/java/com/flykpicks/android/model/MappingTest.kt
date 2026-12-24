@@ -85,6 +85,8 @@ class MappingTest {
             ItemCondition.entries.map { it.raw },
         )
         assertEquals("Not sure", ItemCondition.UNKNOWN.displayName)
+        assertEquals("where nothing says it's a condition", "Condition not sure", ItemCondition.UNKNOWN.shownAlone)
+        assertEquals("Good", ItemCondition.GOOD.shownAlone)
         assertNull("DEFAULT is refused since LIB-03, so nothing can send it", ItemCondition.fromRaw("DEFAULT"))
 
         val title = moshi.adapter(InventoryTitleDTO::class.java)

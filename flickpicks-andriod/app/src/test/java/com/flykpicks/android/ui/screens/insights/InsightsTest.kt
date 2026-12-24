@@ -168,7 +168,7 @@ class InsightsTest {
         assertEquals("Not sure", InsightsText.format("UNKNOWN"))
         assertEquals("Laserdisc", InsightsText.format("LASERDISC"))
         assertEquals("Like New", InsightsText.condition("LIKE_NEW"))
-        assertEquals("Not sure", InsightsText.condition("UNKNOWN"))
+        assertEquals("shown beside a format, which can be Not sure too", "Condition not sure", InsightsText.condition("UNKNOWN"))
         assertEquals("Director’s cut", InsightsText.edition("DIRECTORS_CUT", mapOf("DIRECTORS_CUT" to "Director’s cut")))
         assertEquals("Box set", InsightsText.edition("BOX_SET", emptyMap()))
         assertEquals("1980s", InsightsText.decade(1980))

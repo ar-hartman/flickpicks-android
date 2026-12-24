@@ -167,7 +167,10 @@ internal fun AddToLibraryContent(
                 // iOS labels this menu with the raw value ("BLURAY", "FOUR_K_ULTRA_HD"); ios-gaps.md G33.
                 PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, { f -> onEdit { it.copy(format = f) } }, enabled)
                 CardDivider()
-                PickerRow("Condition", state.condition, ItemCondition.entries, { it.displayName }, { c -> onEdit { it.copy(condition = c) } }, enabled)
+                PickerRow(
+                    "Condition", state.condition, ItemCondition.entries, { it.displayName }, { c -> onEdit { it.copy(condition = c) } },
+                    enabled, dividerBefore = ItemCondition.UNKNOWN,
+                )
             }
         }
 
@@ -333,6 +336,7 @@ private fun SeasonConfigRow(
             ValueMenu(
                 state.conditionOf(season), ItemCondition.entries, { it.displayName },
                 { c -> onEdit { it.withSeasonCondition(season, c) } }, enabled, clickLabel = "Change season $season condition",
+                dividerBefore = ItemCondition.UNKNOWN,
             )
         }
     }

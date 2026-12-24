@@ -17,6 +17,12 @@ enum class ItemCondition(val raw: String, val displayName: String) {
     UNKNOWN("UNKNOWN", "Not sure"),
     ;
 
+    /**
+     * The condition where nothing beside it says it's one, as under a copy's format: "Not sure"
+     * alone could be about the format. iOS's `shownAlone` (CLI-28).
+     */
+    val shownAlone: String get() = if (this == UNKNOWN) "Condition not sure" else displayName
+
     companion object {
         fun fromRaw(raw: String?): ItemCondition? = entries.firstOrNull { it.raw == raw }
     }

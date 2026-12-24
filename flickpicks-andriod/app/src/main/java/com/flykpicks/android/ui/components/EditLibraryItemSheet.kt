@@ -149,7 +149,11 @@ private fun EditLibraryItemContent(
         ) {
             PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, onFormatChange, enabled = !state.isSaving)
             HorizontalDivider(color = FlykColors.GroupedSeparator.copy(alpha = 0.1f))
-            PickerRow("Condition", state.condition, ItemCondition.entries, { it.displayName }, onConditionChange, enabled = !state.isSaving)
+            // The grades, then "Not sure" (DEC-44): a copy the server reads as UNKNOWN opens on it and is sent back as it.
+            PickerRow(
+                "Condition", state.condition, ItemCondition.entries, { it.displayName }, onConditionChange,
+                enabled = !state.isSaving, dividerBefore = ItemCondition.UNKNOWN,
+            )
         }
 
         state.errorMessage?.let { SheetErrorCard(it) }
@@ -319,15 +323,19 @@ internal fun <T> PickerRow(
     name: (T) -> String,
     onSelect: (T) -> Unit,
     enabled: Boolean,
+    dividerBefore: T? = null,
 ) {
     Row(Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
         Spacer(Modifier.weight(1f))
-        ValueMenu(selected, options, name, onSelect, enabled, clickLabel = "Change ${label.lowercase()}")
+        ValueMenu(selected, options, name, onSelect, enabled, clickLabel = "Change ${label.lowercase()}", dividerBefore = dividerBefore)
     }
 }
 
-/** The current value in brass on a gray pill (iOS `Menu` label); tapping it opens a menu of [options]. */
+/**
+ * The current value in brass on a gray pill (iOS `Menu` label); tapping it opens a menu of
+ * [options]. A divider goes above [dividerBefore], as iOS sets "Not sure" apart from the grades.
+ */
 @Composable
 internal fun <T> ValueMenu(
     selected: T,
@@ -337,6 +345,7 @@ internal fun <T> ValueMenu(
     enabled: Boolean,
     clickLabel: String,
     modifier: Modifier = Modifier,
+    dividerBefore: T? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -360,6 +369,7 @@ internal fun <T> ValueMenu(
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { option ->
+                if (option == dividerBefore) HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(name(option)) },
                     onClick = {
