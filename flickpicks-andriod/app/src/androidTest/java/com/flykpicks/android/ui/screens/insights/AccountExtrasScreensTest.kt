@@ -97,6 +97,7 @@ class AccountExtrasScreensTest {
     @Test
     fun insights_showTheCountsThemesAndFranchises_andOpenAMissingTitle() {
         val opened = mutableListOf<String>()
+        val ownedOpened = mutableListOf<String>()
         compose.setContent {
             FlykPicksTheme {
                 CollectionInsightsContent(
@@ -118,6 +119,7 @@ class AccountExtrasScreensTest {
                     ),
                     editionLabels = mapOf("STEELBOOK" to "Steelbook"),
                     onOpenTitle = { opened += it },
+                    onOpenOwnedTitle = { ownedOpened += it },
                 )
             }
         }
@@ -138,5 +140,9 @@ class AccountExtrasScreensTest {
         compose.onNodeWithText("Steelbook").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Blu-Ray · Condition not sure").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("$29.99").assertIsDisplayed()
+        // A most-valuable copy is owned, so it opens the library's title screen (user, 2026-12-24).
+        compose.onNodeWithText("The Thing").performClick()
+        assertEquals(listOf("fp-thing"), ownedOpened)
+        assertEquals("not the catalog's screen", listOf("fp-snow"), opened)
     }
 }

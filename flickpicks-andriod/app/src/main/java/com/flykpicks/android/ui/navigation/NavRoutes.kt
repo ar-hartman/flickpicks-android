@@ -69,6 +69,18 @@ sealed class NavRoutes(val route: String) {
     data object ProfileTitleDetail : NavRoutes("profile/title/{$ARG_FLYKS_ID}/{$ARG_SOURCE}") {
         fun build(flyksId: String, source: String) = "profile/title/${flyksId.encoded()}/${source.encoded()}"
     }
+    /**
+     * An owned title opened from the Profile tab, such as a most-valuable copy on Collection
+     * Insights: the library's title screen, so the open counts as a library view (CLI-59; user,
+     * 2026-12-24). [source] is sent with its read.
+     */
+    data object ProfileLibraryDetail : NavRoutes("profile/library/{$ARG_TITLE_ID}/{$ARG_SOURCE}") {
+        fun build(titleId: String, source: String) = "profile/library/${titleId.encoded()}/${source.encoded()}"
+    }
+    data object ProfileTVSeasonDetail : NavRoutes("profile/library/{$ARG_TITLE_ID}/{$ARG_SOURCE}/season/{$ARG_SEASON}") {
+        fun build(titleId: String, source: String, seasonNumber: Int) =
+            "profile/library/${titleId.encoded()}/${source.encoded()}/season/$seasonNumber"
+    }
     data object HelpSupport : NavRoutes("profile/help_support")
 
     companion object {

@@ -182,7 +182,12 @@ private fun StatCard(value: String, label: String, modifier: Modifier = Modifier
 /** Collection Insights (blueprint §10.23, iOS `CollectionInsightsView`): EP-088's counts (CLI-38). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CollectionInsightsScreen(viewModel: CollectionInsightsViewModel, onBack: () -> Unit, onOpenTitle: (String) -> Unit) {
+fun CollectionInsightsScreen(
+    viewModel: CollectionInsightsViewModel,
+    onBack: () -> Unit,
+    onOpenTitle: (String) -> Unit,
+    onOpenOwnedTitle: (String) -> Unit,
+) {
     val insights = viewModel.insights
     val error = viewModel.errorMessage
     Column(Modifier.fillMaxSize().background(FlykColors.Canvas)) {
@@ -196,17 +201,23 @@ fun CollectionInsightsScreen(viewModel: CollectionInsightsViewModel, onBack: () 
                 insights == null && error != null -> LoadErrorNotice(error, onRetry = { viewModel.load() })
                 insights == null -> CenteredSpinner()
                 insights.titles == 0 -> QuietNotice(Icons.Outlined.Inventory2, "Add titles to your library to see insights here.")
-                else -> CollectionInsightsContent(insights, viewModel.editionLabels, onOpenTitle)
+                else -> CollectionInsightsContent(insights, viewModel.editionLabels, onOpenTitle, onOpenOwnedTitle)
             }
         }
     }
 }
 
 @Composable
+/**
+ * [onOpenTitle] opens a catalog title, such as a theme's missing one. [onOpenOwnedTitle] opens a
+ * most-valuable copy, which the user owns, on the library's title screen, so the open counts as a
+ * library view (user, 2026-12-24).
+ */
 internal fun CollectionInsightsContent(
     insights: CollectionInsightsResponse,
     editionLabels: Map<String, String> = emptyMap(),
     onOpenTitle: (String) -> Unit = {},
+    onOpenOwnedTitle: (String) -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -254,7 +265,7 @@ internal fun CollectionInsightsContent(
         Counts("Studios", insights.studios.map { (it.name ?: "Unnamed studio") to it.titles })
         Counts("Directors", insights.directors.map { it.name to it.titles })
         if (insights.mostValuable.isNotEmpty()) {
-            Section("Most Valuable") { insights.mostValuable.forEach { ValuableRow(it, onOpenTitle) } }
+            Section("Most Valuable") { insights.mostValuable.forEach { ValuableRow(it, onOpenOwnedTitle) } }
         }
     }
 }
@@ -412,9 +423,9 @@ private fun Counts(title: String, rows: List<Pair<String, Int>>) {
 }
 
 @Composable
-private fun ValuableRow(copy: ValuableCopy, onOpenTitle: (String) -> Unit) {
+private fun ValuableRow(copy: ValuableCopy, onOpenOwnedTitle: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().surfaceCard().clickable { onOpenTitle(copy.flyksId) }.padding(8.dp),
+        Modifier.fillMaxWidth().surfaceCard().clickable { onOpenOwnedTitle(copy.flyksId) }.padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

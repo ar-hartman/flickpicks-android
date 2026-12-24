@@ -6,6 +6,7 @@ import com.flykpicks.android.model.PaginatedResponse
 import com.squareup.moshi.JsonClass
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.PUT
@@ -28,11 +29,14 @@ interface LibraryApi {
      * One owned title, in the shape [fetchLibrary] lists it. The server counts this request as the
      * title's view from the library (`detailContext` LIBRARY, DEC-19, CLI-59), so the library's
      * title screen calls it once per open, and no other screen calls it. 404 `not_found` once no
-     * copy of the title is owned.
+     * copy of the title is owned. [source] is where the screen was opened from:
+     * [FlykSource.LIBRARY_DETAIL], or [FlykSource.COLLECTION_INSIGHTS] for a most-valuable copy.
      */
-    @Headers(LIBRARY_SOURCE)
     @GET("v1/users/inventory/media/{mediaItemId}")
-    suspend fun fetchTitle(@Path("mediaItemId") mediaItemId: String): InventoryTitleDTO
+    suspend fun fetchTitle(
+        @Path("mediaItemId") mediaItemId: String,
+        @Header(FlykSource.HEADER) source: String,
+    ): InventoryTitleDTO
 
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/add")

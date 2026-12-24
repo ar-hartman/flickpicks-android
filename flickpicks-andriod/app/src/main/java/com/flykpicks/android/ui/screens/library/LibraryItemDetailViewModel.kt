@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.LibraryItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
@@ -50,6 +51,13 @@ class LibraryItemDetailViewModel @Inject constructor(
 
     /** The catalog title id. Every copy of the title shares it. */
     val titleId: String = checkNotNull(savedStateHandle[NavRoutes.ARG_TITLE_ID]) { "Missing title id" }
+
+    /**
+     * Where the screen was opened from, sent with its read: the library, or a most-valuable copy
+     * on Collection Insights. An owned title opens this screen wherever it is tapped, so the open
+     * counts as a library view (user, 2026-12-24).
+     */
+    private val source: String = savedStateHandle[NavRoutes.ARG_SOURCE] ?: FlykSource.LIBRARY_DETAIL
 
     val library: StateFlow<LibraryState> = store.state
 
@@ -125,7 +133,7 @@ class LibraryItemDetailViewModel @Inject constructor(
         // With copies already held, the seasons needn't wait for the read.
         loadSeasons()
         try {
-            val read = store.refreshTitle(titleId)
+            val read = store.refreshTitle(titleId, source)
             titleKnown = true
             if (read != null && read.items.isEmpty() && !isBusy) toastStore.show(NO_LONGER_OWNED)
         } catch (e: CancellationException) {

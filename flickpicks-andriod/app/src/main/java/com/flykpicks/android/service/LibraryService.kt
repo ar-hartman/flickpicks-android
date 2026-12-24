@@ -2,6 +2,7 @@ package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.endpoints.AddMediaItemToLibraryPayload
+import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.api.endpoints.LibraryApi
 import com.flykpicks.android.api.endpoints.RemoveMediaItemPayload
 import com.flykpicks.android.api.endpoints.UpdateInventoryItemPayload
@@ -48,11 +49,12 @@ class LibraryService @Inject constructor(
      * Every copy of one title the user owns now, read from the server (CLI-59), as the change of
      * putting them in place of the ones the app holds. The server counts the read as the title's
      * view from the library, so it is for the library's title screen alone. A title with no copy
-     * left answers 404, which is the change of dropping it.
+     * left answers 404, which is the change of dropping it. [source] is the screen's
+     * `X-Flyk-Source`.
      */
-    suspend fun fetchTitle(titleId: String): LibraryTitleChange =
+    suspend fun fetchTitle(titleId: String, source: String = FlykSource.LIBRARY_DETAIL): LibraryTitleChange =
         try {
-            LibraryTitleChange(titleId, api.fetchTitle(titleId).toLibraryItems(genres))
+            LibraryTitleChange(titleId, api.fetchTitle(titleId, source).toLibraryItems(genres))
         } catch (e: ApiError.Http) {
             if (e.status == 404 && e.serverCode == NOT_OWNED) LibraryTitleChange(titleId, emptyList()) else throw e
         }

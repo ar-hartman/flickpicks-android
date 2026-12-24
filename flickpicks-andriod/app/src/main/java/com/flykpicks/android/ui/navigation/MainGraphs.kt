@@ -225,6 +225,34 @@ fun NavGraphBuilder.insightScreens(nav: NavController) {
             viewModel = hiltViewModel(),
             onBack = { nav.popFrom(entry) },
             onOpenTitle = { flyksId -> nav.navigateFrom(entry, NavRoutes.ProfileTitleDetail.build(flyksId, FlykSource.COLLECTION_INSIGHTS)) },
+            onOpenOwnedTitle = { titleId ->
+                nav.navigateFrom(entry, NavRoutes.ProfileLibraryDetail.build(titleId, FlykSource.COLLECTION_INSIGHTS))
+            },
+        )
+    }
+    // The library's title screen and its season child, kept in this tab, for an owned title
+    // opened here (user, 2026-12-24): its open counts as a library view.
+    composable(NavRoutes.ProfileLibraryDetail.route) { entry ->
+        val viewModel: LibraryItemDetailViewModel = hiltViewModel()
+        LibraryItemDetailScreen(
+            viewModel = viewModel,
+            onBack = { nav.popFrom(entry) },
+            onOpenSeason = { season ->
+                val source = checkNotNull(entry.arguments?.getString(NavRoutes.ARG_SOURCE))
+                nav.navigateFrom(entry, NavRoutes.ProfileTVSeasonDetail.build(viewModel.titleId, source, season))
+            },
+        )
+    }
+    composable(
+        NavRoutes.ProfileTVSeasonDetail.route,
+        arguments = listOf(navArgument(ARG_SEASON) { type = NavType.IntType }),
+    ) { entry ->
+        // As in the Library tab: the season works on its title screen's ViewModel.
+        val titleEntry = remember(entry) { nav.getBackStackEntry(NavRoutes.ProfileLibraryDetail.route) }
+        TVSeasonDetailScreen(
+            viewModel = hiltViewModel(titleEntry),
+            seasonNumber = checkNotNull(entry.arguments).getInt(ARG_SEASON),
+            onBack = { nav.popFrom(entry) },
         )
     }
     // Discover's detail screen, kept in this tab. With nothing cached for the id, its first request

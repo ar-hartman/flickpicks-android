@@ -2,6 +2,7 @@ package com.flykpicks.android.store
 
 import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.UserFacingError
+import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.di.ApplicationScope
 import com.flykpicks.android.model.LibraryItemImpl
 import com.flykpicks.android.model.LibraryTitleChange
@@ -209,14 +210,15 @@ class LibraryStore @Inject constructor(
      * at once still sends it. A failure throws and leaves the copies held as they were.
      *
      * Returns the change the read made, or null when it was dropped: a change to the title that
-     * the server accepted while the read was in flight is at least as new.
+     * the server accepted while the read was in flight is at least as new. [source] is the title
+     * screen's `X-Flyk-Source`: where it was opened from.
      */
-    suspend fun refreshTitle(titleId: String): LibraryTitleChange? =
+    suspend fun refreshTitle(titleId: String, source: String = FlykSource.LIBRARY_DETAIL): LibraryTitleChange? =
         scope.async {
             val (session, changesBefore) = synchronized(lock) { session to acceptedChanges[titleId] }
             // As for a load: genre names are filled in as the title is mapped.
             genreStore.loadIfNeeded()
-            val change = libraryService.fetchTitle(titleId)
+            val change = libraryService.fetchTitle(titleId, source)
             val applied = synchronized(lock) {
                 if (session != this@LibraryStore.session || acceptedChanges[titleId] != changesBefore) return@synchronized false
                 serverItems = change.applyTo(serverItems)

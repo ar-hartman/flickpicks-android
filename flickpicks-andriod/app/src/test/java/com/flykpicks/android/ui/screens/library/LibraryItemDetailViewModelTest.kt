@@ -103,10 +103,15 @@ class LibraryItemDetailViewModelTest {
         titleId: String,
         read: MockResponse? = reads[titleId]?.let(::json),
         awaitRead: Boolean = true,
+        source: String? = null,
     ): LibraryItemDetailViewModel {
         read?.let { routes.on(libraryTitlePath(titleId), it) }
+        val args = buildMap {
+            put(NavRoutes.ARG_TITLE_ID, titleId)
+            if (source != null) put(NavRoutes.ARG_SOURCE, source)
+        }
         return LibraryItemDetailViewModel(
-            SavedStateHandle(mapOf(NavRoutes.ARG_TITLE_ID to titleId)),
+            SavedStateHandle(args),
             store,
             AssetService(net.api(), net.genres),
             toasts,
@@ -165,6 +170,24 @@ class LibraryItemDetailViewModelTest {
     private fun inventoryForUnknownSeries() = inventoryTitleJson("lost", "Lost", TestCopy("lost-dvd"), tv = true)
 
     // MARK: The title's own read (CLI-59)
+
+    /**
+     * A most-valuable copy on Collection Insights opens this screen (user, 2026-12-24), so the
+     * open is a library view that says where it came from. The library needn't have loaded: the
+     * read brings the title, and then a series' seasons.
+     */
+    @Test
+    fun openedFromInsights_beforeTheLibraryLoads_isALibraryView_withTheInsightsSource() {
+        val vm = viewModel("peaks", read = json(twinPeaksJson()), source = "insights.collection")
+
+        val read = routes.requestsTo(libraryTitlePath("peaks")).single()
+        assertEquals("insights.collection", read.headers["X-Flyk-Source"])
+        assertTrue("one open, one view (DEC-19)", routes.requestsTo("v1/media/peaks").isEmpty())
+        assertEquals(listOf("peaks-bluray"), vm.library.value.items(forTitleId = "peaks").map { it.id })
+        assertFalse("one title isn't the library", vm.library.value.hasLoaded)
+        eventually { vm.seasons.isNotEmpty() }
+        assertFalse(vm.isGone(vm.library.value))
+    }
 
     @Test
     fun opening_readsTheTitleOnce_asALibraryView_andNeverTheCatalogs() {
