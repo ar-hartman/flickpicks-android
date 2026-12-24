@@ -83,6 +83,15 @@ class LibraryStore @Inject constructor(
     /** Emits after every change the server accepted (iOS `onDidChangeLibrary`). */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val _titleUpdates = MutableSharedFlow<LibraryTitleChange>(extraBufferCapacity = 64)
+
+    /**
+     * Each title whose copies the server has just told the app: a change it accepted, or a read
+     * with [refreshTitle] (CLI-59). A screen showing one title can follow it here without the
+     * whole library loaded. A full [load] isn't sent here.
+     */
+    val titleUpdates: SharedFlow<LibraryTitleChange> = _titleUpdates.asSharedFlow()
+
     // Guarded by `lock`.
     private val lock = Any()
     private var serverItems: List<LibraryItemImpl> = emptyList()
@@ -94,6 +103,12 @@ class LibraryStore @Inject constructor(
      * what it brings.
      */
     private var changesDuringLoad: MutableList<LibraryTitleChange>? = null
+
+    /**
+     * How many changes the server has accepted per title this session. A [refreshTitle] that one
+     * of them overtakes may have read the title before it, so its answer is dropped.
+     */
+    private val acceptedChanges = HashMap<String, Int>()
 
     /** Counts [reset]s. A result that belongs to an earlier session is dropped. */
     private var session = 0
@@ -185,12 +200,40 @@ class LibraryStore @Inject constructor(
         mutate(edit = null) { libraryService.addMediaItem(item.flyksId, format, condition, ownedSeasons, selectAllSeasons) }
     }
 
+    /**
+     * Reads every copy of one title from the server and puts them in place of the ones held
+     * (CLI-59), dropping the title when none is owned. The library doesn't have to be loaded.
+     *
+     * The server counts the read as the title's view from the library (DEC-19), so the library's
+     * title screen calls this once per open. It runs in the application scope, so a screen closed
+     * at once still sends it. A failure throws and leaves the copies held as they were.
+     *
+     * Returns the change the read made, or null when it was dropped: a change to the title that
+     * the server accepted while the read was in flight is at least as new.
+     */
+    suspend fun refreshTitle(titleId: String): LibraryTitleChange? =
+        scope.async {
+            val (session, changesBefore) = synchronized(lock) { session to acceptedChanges[titleId] }
+            // As for a load: genre names are filled in as the title is mapped.
+            genreStore.loadIfNeeded()
+            val change = libraryService.fetchTitle(titleId)
+            val applied = synchronized(lock) {
+                if (session != this@LibraryStore.session || acceptedChanges[titleId] != changesBefore) return@synchronized false
+                serverItems = change.applyTo(serverItems)
+                changesDuringLoad?.add(change)
+                publish()
+                true
+            }
+            if (applied) change.also { _titleUpdates.tryEmit(it) } else null
+        }.await()
+
     override fun reset() {
         synchronized(lock) {
             session++
             loadJob?.cancel()
             loadJob = null
             changesDuringLoad = null
+            acceptedChanges.clear()
             serverItems = emptyList()
             pendingEdits = emptyList()
             _state.value = LibraryState()
@@ -228,11 +271,15 @@ class LibraryStore @Inject constructor(
                 if (session != this@LibraryStore.session) return@synchronized false
                 serverItems = change.applyTo(serverItems)
                 changesDuringLoad?.add(change)
+                acceptedChanges[change.titleId] = (acceptedChanges[change.titleId] ?: 0) + 1
                 if (edit != null) pendingEdits = pendingEdits - edit
                 publish()
                 true
             }
-            if (applied) _changes.tryEmit(Unit)
+            if (applied) {
+                _changes.tryEmit(Unit)
+                _titleUpdates.tryEmit(change)
+            }
         }.await()
     }
 

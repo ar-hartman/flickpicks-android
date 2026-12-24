@@ -219,6 +219,47 @@ class LibraryScreensTest {
         compose.onNodeWithText("New").assertDoesNotExist()
     }
 
+    /** CLI-59: the title's own read failed and none of its copies is held, as when reopened offline. */
+    @Test
+    fun aTitleThatCouldNotBeRead_saysWhy_andRetries_butHeldCopiesWin() {
+        var retries = 0
+        var library by mutableStateOf(LibraryState())
+        compose.setContent {
+            FlykPicksTheme {
+                LibraryItemDetailContent(
+                    titleId = "heat", library = library, loadError = "No internet connection. Check your connection and try again.",
+                    seasons = emptyList(), seasonsLoading = false, isUpdating = false,
+                    onBack = {}, onRetry = { retries++ }, onEdit = {}, onOpenSeason = {}, onAddAllSeasons = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("No internet connection. Check your connection and try again.").assertIsDisplayed()
+        compose.onNodeWithText("Try Again").performClick()
+        assertEquals(1, retries)
+
+        library = shelf
+        compose.onNodeWithText("Copies").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No internet connection. Check your connection and try again.").assertDoesNotExist()
+    }
+
+    /** A failed load of the whole library is the Library tab's to report, not the title's. */
+    @Test
+    fun aFailedLibraryLoad_aloneLeavesTheTitleWaitingForItsRead() {
+        compose.setContent {
+            FlykPicksTheme {
+                LibraryItemDetailContent(
+                    titleId = "heat", library = LibraryState(errorMessage = "Couldn't load your library. Please try again."),
+                    seasons = emptyList(), seasonsLoading = false, isUpdating = false,
+                    onBack = {}, onRetry = {}, onEdit = {}, onOpenSeason = {}, onAddAllSeasons = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Couldn't load your library. Please try again.").assertDoesNotExist()
+        compose.onNodeWithText("Try Again").assertDoesNotExist()
+    }
+
     // MARK: Season
 
     @Test

@@ -72,6 +72,9 @@ const val LIBRARY_UPDATE_PATH = "v1/users/inventory/media/update"
 const val LIBRARY_SEASONS_PATH = "v1/users/inventory/media/seasons"
 const val LIBRARY_ADD_PATH = "v1/users/inventory/media/add"
 
+/** One owned title's read, the library's view of it (CLI-59). */
+fun libraryTitlePath(titleId: String) = "$LIBRARY_PATH/$titleId"
+
 // A film with two copies and a series with one, used across the library tests.
 val HEAT_DVD = TestCopy("heat-dvd", format = "DVD", condition = "GOOD")
 val HEAT_BLURAY = TestCopy("heat-bluray", format = "BLURAY", condition = "LIKE_NEW", appraisalSource = "EBAY")

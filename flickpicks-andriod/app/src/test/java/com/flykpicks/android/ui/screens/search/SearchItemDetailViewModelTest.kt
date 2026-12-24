@@ -6,20 +6,27 @@ import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.store.RecommendationSection
 import com.flykpicks.android.testing.LIBRARY_ADD_PATH
+import com.flykpicks.android.testing.LIBRARY_PATH
+import com.flykpicks.android.testing.LIBRARY_REMOVE_PATH
 import com.flykpicks.android.testing.PEAKS_BLURAY
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.SEARCH_PATH
 import com.flykpicks.android.testing.SEASONS_JSON
+import com.flykpicks.android.testing.TestCopy
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.TestStores
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.heatJson
+import com.flykpicks.android.testing.inventoryTitleJson
+import com.flykpicks.android.testing.libraryPageJson
+import com.flykpicks.android.testing.libraryTitlePath
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.mediaListJson
 import com.flykpicks.android.testing.movieItemJson
+import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.path
 import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.tvItemJson
@@ -197,6 +204,129 @@ class SearchItemDetailViewModelTest {
 
         assertEquals("Found it", vm.item?.title)
         assertNull(vm.loadError)
+    }
+
+    // MARK: "In Your Library" (CLI-59). Ronin again: each test answers its detail fetch itself.
+
+    private val roninDvd = TestCopy("ronin-dvd")
+    private val fetchedBackdrop = "https://cdn.example/backdrops/w1280/fetched.jpg"
+
+    private fun roninTitleJson() = inventoryTitleJson("ronin", "Ronin", roninDvd, genreIds = "[80]")
+
+    /** Ronin's own fetch. Its backdrop differs from the row's, so a test can see when it has landed. */
+    private fun roninDetail(ownedCopies: Int?) =
+        json(movieItemJson("ronin", "Ronin", "[80]", backdropUrl = fetchedBackdrop, ownedCopies = ownedCopies))
+
+    /** The app holds a copy of Ronin, as after the Library tab loaded. */
+    private fun holdRonin() {
+        routes.on(LIBRARY_PATH, json(libraryPageJson(roninTitleJson())))
+        runBlocking { stores.library.load() }
+    }
+
+    private fun SearchItemDetailViewModel.awaitDetail() = eventually { item?.backdropUrl == fetchedBackdrop }
+
+    private val SearchItemDetailViewModel.owned: Boolean get() = isInLibrary(library.value)
+
+    @Test
+    fun anOwnedTitle_isInTheLibrary_fromTheServersCount_beforeTheLibraryHasLoaded() {
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 2))
+
+        val vm = openRoninFromSearch()
+        vm.awaitDetail()
+
+        assertEquals(2, vm.ownedCopies)
+        assertTrue(vm.owned)
+        assertFalse(vm.library.value.hasLoaded)
+        assertTrue("never the library's read as well (DEC-19)", routes.requestsTo(libraryTitlePath("ronin")).isEmpty())
+        assertTrue(routes.requestsTo(LIBRARY_PATH).isEmpty())
+    }
+
+    @Test
+    fun aCountOfZero_winsOverACopyTheAppStillHolds() {
+        holdRonin()
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 0))
+        val count = routes.hold(RONIN_ITEM_PATH)
+
+        val vm = openRoninFromSearch()
+        routes.awaitRequests(RONIN_ITEM_PATH, 1)
+        assertTrue("until the count comes, the held library guesses", vm.owned)
+        count.countDown()
+        vm.awaitDetail()
+
+        assertEquals(0, vm.ownedCopies)
+        assertFalse(vm.owned)
+    }
+
+    @Test
+    fun withoutACount_theHeldLibraryStillGuesses() {
+        holdRonin()
+        // The server couldn't count, so it left the field out.
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = null))
+
+        val vm = openRoninFromSearch()
+        vm.awaitDetail()
+
+        assertNull(vm.ownedCopies)
+        assertTrue(vm.owned)
+    }
+
+    @Test
+    fun anAddFromThisScreen_showsTheTitleOwned_afterACountOfZero() {
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 0))
+        routes.on(LIBRARY_ADD_PATH, json(mutationJson("ronin", roninTitleJson())))
+        val vm = openRoninFromSearch()
+        vm.awaitDetail()
+        assertFalse(vm.owned)
+
+        vm.openAddSheet()
+        vm.save()
+
+        eventually { vm.ownedCopies == 1 }
+        assertTrue(vm.owned)
+    }
+
+    @Test
+    fun aCountThatLandsAfterAnAdd_cannotTakeTheChipOff() {
+        // The count was read before the add reached the server, and arrives after its answer.
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 0))
+        val staleCount = routes.hold(RONIN_ITEM_PATH)
+        routes.on(LIBRARY_ADD_PATH, json(mutationJson("ronin", roninTitleJson())))
+        val vm = openRoninFromSearch()
+        routes.awaitRequests(RONIN_ITEM_PATH, 1)
+
+        vm.openAddSheet()
+        vm.save()
+        staleCount.countDown()
+        vm.awaitDetail()
+
+        assertEquals(1, vm.ownedCopies)
+        assertTrue(vm.owned)
+    }
+
+    @Test
+    fun aRemovalElsewhere_takesTheChipOff() {
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 1))
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("ronin", title = null)))
+        val vm = openRoninFromSearch()
+        vm.awaitDetail()
+        assertTrue(vm.owned)
+
+        // As from the Library tab, while this screen waits in Discover's back stack.
+        runBlocking { stores.library.removeItem("ronin-dvd") }
+
+        eventually { vm.ownedCopies == 0 }
+        assertFalse(vm.owned)
+    }
+
+    @Test
+    fun aRestoredTitle_takesItsCountFromTheFetch() {
+        routes.on(RONIN_ITEM_PATH, roninDetail(ownedCopies = 1))
+
+        val vm = viewModel("ronin", FlykSource.SEARCH_RESULTS)
+        eventually { vm.item != null && vm.ownedCopies != null }
+
+        assertEquals(1, vm.ownedCopies)
+        assertTrue(vm.owned)
     }
 
     // MARK: Adding

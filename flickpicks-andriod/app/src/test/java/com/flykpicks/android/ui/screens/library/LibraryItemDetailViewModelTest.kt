@@ -27,6 +27,7 @@ import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.twinPeaksChangedJson
 import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.libraryPageJson
+import com.flykpicks.android.testing.libraryTitlePath
 import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.twinPeaksJson
@@ -43,6 +44,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -84,17 +86,32 @@ class LibraryItemDetailViewModelTest {
         Dispatchers.resetMain()
     }
 
+    /** What each title's own read answers, unless a test says otherwise: the title as loaded. */
+    private val reads = HashMap<String, String>()
+
     private fun loadLibrary(vararg titles: String = arrayOf(heatJson(), twinPeaksJson())) {
         routes.on(LIBRARY_PATH, json(libraryPageJson(*titles)))
         runBlocking { store.load() }
+        for (title in titles) reads[Regex(""""mediaItemId": "([^"]+)"""").find(title)!!.groupValues[1]] = title
     }
 
-    private fun viewModel(titleId: String) = LibraryItemDetailViewModel(
-        SavedStateHandle(mapOf(NavRoutes.ARG_TITLE_ID to titleId)),
-        store,
-        AssetService(net.api(), net.genres),
-        toasts,
-    )
+    /**
+     * Opens the title screen once its read (CLI-59) has answered [read], which defaults to the
+     * title as loaded. With [awaitRead] false, the test waits for whatever it needs itself.
+     */
+    private fun viewModel(
+        titleId: String,
+        read: MockResponse? = reads[titleId]?.let(::json),
+        awaitRead: Boolean = true,
+    ): LibraryItemDetailViewModel {
+        read?.let { routes.on(libraryTitlePath(titleId), it) }
+        return LibraryItemDetailViewModel(
+            SavedStateHandle(mapOf(NavRoutes.ARG_TITLE_ID to titleId)),
+            store,
+            AssetService(net.api(), net.genres),
+            toasts,
+        ).also { vm -> if (awaitRead) eventually { vm.titleKnown || vm.loadError != null } }
+    }
 
     /** The Twin Peaks screen, once its seasons have arrived. */
     private fun peaks() = viewModel("peaks").also { vm -> eventually { vm.seasons.isNotEmpty() } }
@@ -147,16 +164,114 @@ class LibraryItemDetailViewModelTest {
 
     private fun inventoryForUnknownSeries() = inventoryTitleJson("lost", "Lost", TestCopy("lost-dvd"), tv = true)
 
+    // MARK: The title's own read (CLI-59)
+
     @Test
-    fun openedBeforeTheLibraryHasLoaded_loadsItFirst() {
+    fun opening_readsTheTitleOnce_asALibraryView_andNeverTheCatalogs() {
+        loadLibrary()
+
+        val vm = viewModel("heat")
+
+        val read = routes.requestsTo(libraryTitlePath("heat")).single()
+        assertEquals("library.detail", read.headers["X-Flyk-Source"])
+        assertTrue("one open, one view (DEC-19)", routes.requestsTo("v1/media/heat").isEmpty())
+        assertTrue(vm.titleKnown)
+        assertFalse(vm.isGone(vm.library.value))
+    }
+
+    @Test
+    fun theRead_showsTheCopiesTheServerHasNow() {
+        loadLibrary(heatJson(HEAT_DVD), twinPeaksJson())
+
+        // The Blu-Ray was added on another device after the library loaded.
+        val vm = viewModel("heat", read = json(heatJson(HEAT_DVD, HEAT_BLURAY)))
+
+        assertEquals(listOf("heat-dvd", "heat-bluray"), vm.library.value.items(forTitleId = "heat").map { it.id })
+        assertEquals(listOf("peaks-bluray"), vm.library.value.items(forTitleId = "peaks").map { it.id })
+    }
+
+    @Test
+    fun openedBeforeTheLibraryHasLoaded_showsTheTitleFromItsRead_withoutLoadingTheLibrary() {
         // As after process death: the back stack is restored, the store is empty.
-        routes.on(LIBRARY_PATH, json(libraryPageJson(twinPeaksJson())))
+        val vm = viewModel("peaks", read = json(twinPeaksJson()))
+        eventually { vm.seasons.isNotEmpty() }
 
-        val vm = peaks()
-
-        assertTrue(vm.library.value.hasLoaded)
+        assertFalse(vm.library.value.hasLoaded)
         assertEquals(listOf("peaks-bluray"), vm.library.value.items(forTitleId = "peaks").map { it.id })
         assertEquals(3, vm.seasons.size)
+        assertTrue(routes.requestsTo(LIBRARY_PATH).isEmpty())
+        assertFalse(vm.isGone(vm.library.value))
+    }
+
+    @Test
+    fun whileTheReadIsInFlight_withNothingHeld_theScreenWaits() {
+        routes.on(libraryTitlePath("heat"), json(heatJson()))
+        val inFlight = routes.hold(libraryTitlePath("heat"))
+
+        val vm = viewModel("heat", read = null, awaitRead = false)
+        routes.awaitRequests(libraryTitlePath("heat"), 1)
+
+        assertFalse("not read yet isn't gone", vm.isGone(vm.library.value))
+        assertNull(vm.loadError)
+        inFlight.countDown()
+        eventually { vm.library.value.items(forTitleId = "heat").size == 2 }
+        assertFalse(vm.isGone(vm.library.value))
+    }
+
+    @Test
+    fun aTitleNoLongerOwned_leavesTheLibrary_saysSo_andTheScreenIsGone() {
+        loadLibrary()
+
+        val vm = viewModel("heat", read = errorJson(404, "not_found", "No inventory item found for mediaItemId: heat"))
+
+        assertTrue(vm.library.value.items(forTitleId = "heat").isEmpty())
+        assertTrue(vm.isGone(vm.library.value))
+        assertEquals(ToastMessage("No longer in your library"), toasts.current.value)
+        assertNull(vm.loadError)
+    }
+
+    @Test
+    fun aReadThatFails_keepsTheCopiesHeld_withoutAnError() {
+        loadLibrary()
+
+        val vm = viewModel("heat", read = status(500), awaitRead = false)
+        eventually { routes.requestsTo(libraryTitlePath("heat")).size == 1 }
+        Thread.sleep(100)
+
+        assertNull(vm.loadError)
+        assertEquals(2, vm.library.value.items(forTitleId = "heat").size)
+        assertFalse(vm.isGone(vm.library.value))
+    }
+
+    @Test
+    fun aReadThatFails_withNothingHeld_saysWhy_andRetryReadsAgain() {
+        routes.on(libraryTitlePath("heat"), status(500), json(heatJson()))
+
+        val vm = viewModel("heat", read = null)
+        assertEquals("Something went wrong on our side. Please try again shortly.", vm.loadError)
+        assertFalse(vm.isGone(vm.library.value))
+
+        vm.load().await()
+
+        assertNull(vm.loadError)
+        assertEquals(2, vm.library.value.items(forTitleId = "heat").size)
+        assertEquals(2, routes.requestsTo(libraryTitlePath("heat")).size)
+    }
+
+    @Test
+    fun removingTheLastCopy_afterAReadThatFailed_stillClosesTheScreen() {
+        loadLibrary(heatJson(HEAT_DVD))
+        val vm = viewModel("heat", read = status(500), awaitRead = false)
+        eventually { routes.requestsTo(libraryTitlePath("heat")).size == 1 }
+        Thread.sleep(100)
+        assertFalse(vm.titleKnown)
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("heat", title = null)))
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.removeEdited().await()
+
+        assertTrue("the removal's answer says no copy is left", vm.titleKnown)
+        assertTrue(vm.isGone(vm.library.value))
     }
 
     // MARK: Edit sheet

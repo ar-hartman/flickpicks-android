@@ -1,6 +1,7 @@
 package com.flykpicks.android.store
 
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.model.LibraryTitleChange
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
@@ -19,11 +20,13 @@ import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.TestCopy
 import com.flykpicks.android.testing.errorJson
+import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.heatJson
 import com.flykpicks.android.testing.inventoryTitleJson
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.libraryPageJson
+import com.flykpicks.android.testing.libraryTitlePath
 import com.flykpicks.android.testing.mutationJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.twinPeaksChangedJson
@@ -43,6 +46,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The library's shared state, against the production networking stack. */
@@ -479,6 +483,151 @@ class LibraryStoreTest {
         failureOf { store.updateItem("heat-dvd", MediaFormat.VHS, ItemCondition.GOOD) }
         failureOf { store.removeItem("heat-dvd") }
         assertEquals("a refused change is not a change", 3, changes.get())
+    }
+
+    // MARK: One title's read (CLI-59)
+
+    private val heatRead = libraryTitlePath("heat")
+
+    private fun LibraryStore.followTitles(): ConcurrentLinkedQueue<LibraryTitleChange> =
+        ConcurrentLinkedQueue<LibraryTitleChange>().also { updates -> appScope.launch { titleUpdates.collect(updates::add) } }
+
+    @Test
+    fun refreshTitle_readsTheTitleAsALibraryView_andReplacesOnlyItsCopies() {
+        val store = loadedStore()
+        val changes = AtomicInteger()
+        appScope.launch { store.changes.collect { changes.incrementAndGet() } }
+        val updates = store.followTitles()
+        // Another device removed the DVD since the load.
+        routes.on(heatRead, json(heatJson(HEAT_BLURAY)))
+
+        val read = runBlocking { store.refreshTitle("heat") }
+
+        assertEquals(listOf("heat-bluray"), read?.items?.map { it.id })
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+        assertEquals("library.detail", routes.requestsTo(heatRead).single().headers["X-Flyk-Source"])
+        eventually { updates.isNotEmpty() }
+        assertEquals("a read is not a change", 0, changes.get())
+        assertEquals(listOf("heat"), updates.map { it.titleId })
+    }
+
+    @Test
+    fun refreshTitle_beforeAnyLoad_holdsOnlyThatTitle_withItsGenreNames() {
+        val store = store()
+        routes.on(libraryTitlePath("peaks"), json(twinPeaksJson()))
+
+        runBlocking { store.refreshTitle("peaks") }
+
+        assertEquals(listOf("peaks-bluray"), store.ids)
+        assertEquals("Mystery • Drama", store.state.value.items.single().genre)
+        assertFalse("one title isn't the library", store.state.value.hasLoaded)
+        assertEquals(listOf("v1/genres", libraryTitlePath("peaks")), routes.paths())
+    }
+
+    @Test
+    fun refreshTitle_ofATitleNoLongerOwned_dropsIt() {
+        val store = loadedStore()
+        routes.on(heatRead, errorJson(404, "not_found", "No inventory item found for mediaItemId: heat"))
+
+        val read = runBlocking { store.refreshTitle("heat") }
+
+        assertEquals(LibraryTitleChange("heat", emptyList()), read)
+        assertEquals(listOf("peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun refreshTitle_thatFails_throws_andKeepsTheCopiesHeld() {
+        val store = loadedStore()
+        // A 404 that isn't the route's own answer, such as a proxy's, says nothing about the title.
+        routes.on(heatRead, status(500), status(404))
+
+        assertTrue(failureOf { store.refreshTitle("heat") } is ApiError.Http)
+        assertTrue(failureOf { store.refreshTitle("heat") } is ApiError.Http)
+
+        assertEquals(listOf("heat-dvd", "heat-bluray", "peaks-bluray"), store.ids)
+        assertNull(store.state.value.errorMessage)
+    }
+
+    @Test
+    fun aReadThatAChangeOvertook_isDropped() {
+        val store = loadedStore()
+        val updates = store.followTitles()
+        // The read sees Heat before the removal reaches the server, and lands after its answer.
+        routes.on(heatRead, json(heatJson()))
+        val staleRead = routes.hold(heatRead)
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
+
+        val read = appScope.async { store.refreshTitle("heat") }
+        routes.awaitRequests(heatRead, 1)
+        runBlocking { store.removeItem("heat-dvd") }
+        staleRead.countDown()
+
+        assertNull(runBlocking { read.await() })
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+        eventually { updates.isNotEmpty() }
+        assertEquals("only the removal's answer", listOf(listOf("heat-bluray")), updates.map { u -> u.items.map { it.id } })
+    }
+
+    @Test
+    fun aChangeToAnotherTitle_doesNotDropTheRead() {
+        val store = loadedStore()
+        routes.on(heatRead, json(heatJson(HEAT_BLURAY)))
+        val inFlight = routes.hold(heatRead)
+        routes.on(LIBRARY_SEASONS_PATH, json(twinPeaksChangedJson()))
+
+        val read = appScope.async { store.refreshTitle("heat") }
+        routes.awaitRequests(heatRead, 1)
+        runBlocking { store.updateOwnedSeasons("peaks-bluray", listOf(1, 2), selectAllSeasons = false) }
+        inFlight.countDown()
+
+        assertEquals("heat", runBlocking { read.await() }?.titleId)
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun aReadThatLandsDuringALoad_isKeptByTheLoad() {
+        val store = loadedStore()
+        // The reload read Heat's two copies; the title's read, after it, finds one.
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson())))
+        val staleLoad = routes.hold(LIBRARY_PATH)
+        routes.on(heatRead, json(heatJson(HEAT_BLURAY)))
+
+        val reload = appScope.async { store.load() }
+        routes.awaitRequests(LIBRARY_PATH, 1)
+        runBlocking { store.refreshTitle("heat") }
+        staleLoad.countDown()
+        runBlocking { reload.await() }
+
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun titleUpdates_carryEachAcceptedChange_butNotARefusedOne() {
+        val store = loadedStore()
+        val updates = store.followTitles()
+        routes.on(LIBRARY_UPDATE_PATH, status(500))
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("peaks", title = null)))
+
+        failureOf { store.updateItem("heat-dvd", MediaFormat.VHS, ItemCondition.GOOD) }
+        runBlocking { store.removeItem("peaks-bluray") }
+
+        eventually { updates.isNotEmpty() }
+        assertEquals(listOf(LibraryTitleChange("peaks", emptyList())), updates.toList())
+    }
+
+    @Test
+    fun aReadStillInFlightAtReset_doesNotReachTheNextAccount() {
+        val store = loadedStore()
+        routes.on(heatRead, json(heatJson()))
+        val inFlight = routes.hold(heatRead)
+
+        val read = appScope.async { store.refreshTitle("heat") }
+        routes.awaitRequests(heatRead, 1)
+        store.reset()
+        inFlight.countDown()
+
+        assertNull(runBlocking { read.await() })
+        assertEquals(LibraryState(), store.state.value)
     }
 
     // MARK: Changing accounts

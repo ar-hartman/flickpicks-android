@@ -55,7 +55,7 @@ fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> U
 
     SearchItemDetailContent(
         item = viewModel.item,
-        inLibrary = library.items(viewModel.flyksId).isNotEmpty(),
+        inLibrary = viewModel.isInLibrary(library),
         loadError = viewModel.loadError,
         onBack = onBack,
         onRetry = { viewModel.retry() },

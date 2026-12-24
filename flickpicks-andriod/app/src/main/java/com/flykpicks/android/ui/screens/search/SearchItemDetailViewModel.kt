@@ -72,8 +72,20 @@ class SearchItemDetailViewModel @Inject constructor(
     var addSheet by mutableStateOf<AddToLibraryState?>(null)
         private set
 
-    /** For "In Your Library". */
+    /** For "In Your Library" while [ownedCopies] isn't known. */
     val library: StateFlow<LibraryState> = libraryStore.state
+
+    /**
+     * How many copies of the title the user owns, as the server last said (CLI-59): this open's
+     * fetch answers it as `ownedCopies`, and each change to the title after that (an add from
+     * this screen, a removal from the Library tab) replaces it. Null while not known: before the
+     * answer, or when the server couldn't count.
+     */
+    var ownedCopies by mutableStateOf<Int?>(null)
+        private set
+
+    /** A change to the title has reached [ownedCopies]; the fetch's count may have been read before it. */
+    private var changedSinceOpen = false
 
     /**
      * The backend counts this request as the view of the title, attributed to [source]. It runs
@@ -84,13 +96,34 @@ class SearchItemDetailViewModel @Inject constructor(
     private val attribution: Deferred<Result<MediaItemImpl>> = appScope.async { fetchItem() }
 
     init {
+        viewModelScope.launch {
+            libraryStore.titleUpdates.collect { change ->
+                if (change.titleId != flyksId) return@collect
+                changedSinceOpen = true
+                ownedCopies = change.items.size
+            }
+        }
         if (item != null) {
             loadSeasons()
-            viewModelScope.launch { attribution.await().onSuccess(::adoptBackdrop) }
+            viewModelScope.launch {
+                attribution.await().onSuccess {
+                    adoptOwnership(it)
+                    adoptBackdrop(it)
+                }
+            }
         } else {
             viewModelScope.launch { show(attribution.await()) }
         }
     }
+
+    /**
+     * "In Your Library": from the server's count when there is one, so an owned title shows as
+     * owned whether or not the library has loaded. Until then, a guess from the copies the app
+     * holds. This screen never reads the library's own route for it, which would count a second
+     * view of the title (DEC-19).
+     */
+    fun isInLibrary(library: LibraryState): Boolean =
+        ownedCopies?.let { it > 0 } ?: library.items(flyksId).isNotEmpty()
 
     /** After a failed fetch of a restored title. */
     fun retry(): Job = viewModelScope.launch {
@@ -162,6 +195,10 @@ class SearchItemDetailViewModel @Inject constructor(
             Result.failure(e)
         }
 
+    private fun adoptOwnership(fetched: MediaItemImpl) {
+        if (!changedSinceOpen && fetched.ownedCopies != null) ownedCopies = fetched.ownedCopies
+    }
+
     /**
      * The row's `backdropUrl` shows at once; the title's own answer wins when it differs (CLI-24).
      * An admin's pin (EP-A096) reaches that answer at once, but a cached list page only within
@@ -177,6 +214,7 @@ class SearchItemDetailViewModel @Inject constructor(
         fetched
             .onSuccess {
                 item = it
+                adoptOwnership(it)
                 loadSeasons()
             }
             .onFailure { loadError = it.userFacingMessage }

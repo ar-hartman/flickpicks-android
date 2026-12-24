@@ -131,6 +131,11 @@ data class MediaMovieItemDTO(
     val posterUrl: String?,
     /** The detail screen's backdrop: an absolute CDN URL, null when the provider has none. */
     val backdropUrl: String? = null,
+    /**
+     * Only on `GET v1/media/{flyksId}` (EP-030a, CLI-30): how many copies of the title the caller
+     * owns, 0 for none. Absent from every list, and when the server couldn't count: unknown, not 0.
+     */
+    val ownedCopies: Int? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -148,4 +153,6 @@ data class MediaTVItemDTO(
     val posterUrl: String?,
     /** As on [MediaMovieItemDTO]. */
     val backdropUrl: String? = null,
+    /** As on [MediaMovieItemDTO]. */
+    val ownedCopies: Int? = null,
 )

@@ -25,21 +25,35 @@ class TestStores(net: TestNetwork, scope: CoroutineScope) {
 }
 
 /** A film as search, the recommendation rows and `GET v1/media/{id}` return it. Genre ids resolve through [GENRES_JSON]. */
-fun movieItemJson(flyksId: String, title: String, genreIds: String = "[18]", backdropUrl: String? = null) = """
+fun movieItemJson(
+    flyksId: String,
+    title: String,
+    genreIds: String = "[18]",
+    backdropUrl: String? = null,
+    ownedCopies: Int? = null,
+) = """
 {
   "flyksId": "$flyksId", "title": "$title", "overview": "About $title.",
   "media_type": "movie", "original_language": "en", "genre_ids": $genreIds, "popularity": 1.0,
   "release_date": "1995-12-15", "vote_average": 7.0, "vote_count": 10, "posterUrl": null,
+  ${ownedCopies?.let { "\"ownedCopies\": $it," }.orEmpty()}
   "backdropUrl": ${backdropUrl?.let { "\"$it\"" } ?: "null"}
 }
 """
 
 /** A series, as [movieItemJson]. */
-fun tvItemJson(flyksId: String, title: String, genreIds: String = "[9648]", backdropUrl: String? = null) = """
+fun tvItemJson(
+    flyksId: String,
+    title: String,
+    genreIds: String = "[9648]",
+    backdropUrl: String? = null,
+    ownedCopies: Int? = null,
+) = """
 {
   "flyksId": "$flyksId", "name": "$title", "overview": "About $title.",
   "media_type": "tv", "original_language": "en", "genre_ids": $genreIds, "popularity": 1.0,
   "first_air_date": "1990-04-08", "vote_average": 8.0, "vote_count": 10, "posterUrl": null,
+  ${ownedCopies?.let { "\"ownedCopies\": $it," }.orEmpty()}
   "backdropUrl": ${backdropUrl?.let { "\"$it\"" } ?: "null"}
 }
 """

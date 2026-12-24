@@ -67,7 +67,7 @@ fun TVSeasonDetailScreen(viewModel: LibraryItemDetailViewModel, seasonNumber: In
     val seriesTitle = copies.firstOrNull()?.title.orEmpty()
 
     // Leave once a copy was removed from here (as iOS does), or when the series is gone altogether.
-    val gone = library.hasLoaded && copies.isEmpty() && !viewModel.isBusy
+    val gone = viewModel.isGone(library)
     val closing = gone || viewModel.seasonScreenShouldClose
     LaunchedEffect(closing) {
         if (closing) {

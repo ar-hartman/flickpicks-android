@@ -78,12 +78,13 @@ fun LibraryItemDetailScreen(
     val library by viewModel.library.collectAsStateWithLifecycle()
 
     // iOS waits on a spinner forever once a title's last copy is gone (ios-gaps.md G27).
-    val gone = library.hasLoaded && library.items.none { it.titleId == viewModel.titleId } && !viewModel.isBusy
+    val gone = viewModel.isGone(library)
     LaunchedEffect(gone) { if (gone) onBack() }
 
     LibraryItemDetailContent(
         titleId = viewModel.titleId,
         library = library,
+        loadError = viewModel.loadError,
         seasons = viewModel.seasons,
         seasonsLoading = viewModel.seasonsLoading,
         isUpdating = viewModel.isUpdating,
@@ -123,6 +124,8 @@ internal fun SeasonUpdateErrorDialog(message: String, onDismiss: () -> Unit) {
 internal fun LibraryItemDetailContent(
     titleId: String,
     library: LibraryState,
+    /** Why the title couldn't be read, shown only when no copy of it is held. */
+    loadError: String? = null,
     seasons: List<SeasonSummaryDTO>,
     seasonsLoading: Boolean,
     isUpdating: Boolean,
@@ -166,9 +169,9 @@ internal fun LibraryItemDetailContent(
                     }
                 }
             }
-            // Only reachable when the library itself couldn't load, e.g. reopened offline.
-            library.errorMessage != null && !library.isLoading ->
-                LoadErrorNotice(library.errorMessage, onRetry, Modifier.statusBarsPadding().padding(top = TopBandDefaults.ContentTopPadding))
+            // Only reachable when the title's read failed with none of it held, e.g. reopened offline.
+            loadError != null ->
+                LoadErrorNotice(loadError, onRetry, Modifier.statusBarsPadding().padding(top = TopBandDefaults.ContentTopPadding))
             else -> CircularProgressIndicator(
                 Modifier.align(Alignment.Center).size(28.dp),
                 color = FlykColors.InkMuted,

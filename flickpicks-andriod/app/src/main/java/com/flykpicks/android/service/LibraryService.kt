@@ -1,5 +1,6 @@
 package com.flykpicks.android.service
 
+import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.endpoints.AddMediaItemToLibraryPayload
 import com.flykpicks.android.api.endpoints.LibraryApi
 import com.flykpicks.android.api.endpoints.RemoveMediaItemPayload
@@ -43,6 +44,19 @@ class LibraryService @Inject constructor(
         return titles.distinctBy { it.mediaItemId }.flatten()
     }
 
+    /**
+     * Every copy of one title the user owns now, read from the server (CLI-59), as the change of
+     * putting them in place of the ones the app holds. The server counts the read as the title's
+     * view from the library, so it is for the library's title screen alone. A title with no copy
+     * left answers 404, which is the change of dropping it.
+     */
+    suspend fun fetchTitle(titleId: String): LibraryTitleChange =
+        try {
+            LibraryTitleChange(titleId, api.fetchTitle(titleId).toLibraryItems(genres))
+        } catch (e: ApiError.Http) {
+            if (e.status == 404 && e.serverCode == NOT_OWNED) LibraryTitleChange(titleId, emptyList()) else throw e
+        }
+
     /** For TV, [ownedSeasons] + [selectAllSeasons] choose the seasons; ignored for movies. */
     suspend fun addMediaItem(
         flyksId: String,
@@ -84,6 +98,9 @@ class LibraryService @Inject constructor(
     private fun List<InventoryTitleDTO>.flatten(): List<LibraryItemImpl> = flatMap { it.toLibraryItems(genres) }
 
     private companion object {
+        /** The single-title read's 404 code: the user owns no copy of the title. */
+        const val NOT_OWNED = "not_found"
+
         /** The most the server returns per page. */
         const val PAGE_SIZE = 100
 

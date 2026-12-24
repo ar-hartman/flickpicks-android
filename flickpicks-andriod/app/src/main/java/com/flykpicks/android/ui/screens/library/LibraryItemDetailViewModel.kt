@@ -35,6 +35,9 @@ data class LibraryItemEdit(val itemId: String, val sheet: EditLibraryItemState)
  * `TVSeasonDetailView`). The season screen works on what the title screen fetched, so the two
  * share this ViewModel, scoped to the title screen.
  *
+ * Opening the screen reads the title's copies from the server (CLI-59), which the server counts
+ * as the title's view from the library. The copies the app already holds show until it answers.
+ *
  * Actions return their [Job] so tests can wait for them; the UI ignores it.
  */
 @HiltViewModel
@@ -57,6 +60,9 @@ class LibraryItemDetailViewModel @Inject constructor(
     var seasonsLoading by mutableStateOf(false)
         private set
 
+    /** The seasons are asked for once per screen, as soon as the title is known to be a series. */
+    private var seasonsRequested = false
+
     var edit by mutableStateOf<LibraryItemEdit?>(null)
         private set
 
@@ -65,6 +71,18 @@ class LibraryItemDetailViewModel @Inject constructor(
         private set
 
     var updateError by mutableStateOf<String?>(null)
+        private set
+
+    /** Why the title couldn't be read, when the app holds none of its copies to show instead. */
+    var loadError by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * True once the server has said which copies of the title are owned since the screen opened:
+     * its read answered, or a change to the title was accepted. Until then, holding no copies
+     * means "not read yet", not "gone".
+     */
+    var titleKnown by mutableStateOf(false)
         private set
 
     /**
@@ -88,26 +106,53 @@ class LibraryItemDetailViewModel @Inject constructor(
      */
     val isBusy: Boolean get() = isUpdating || edit?.sheet?.isBusy == true
 
+    /** The title has left the library, so the title and season screens close themselves. */
+    fun isGone(library: LibraryState): Boolean = titleKnown && library.items(titleId).isEmpty() && !isBusy
+
     init {
+        viewModelScope.launch {
+            store.titleUpdates.collect { if (it.titleId == titleId) titleKnown = true }
+        }
         load()
     }
 
-    /** Also the retry when the title couldn't be shown. */
+    /**
+     * Reads the title's copies (CLI-59). Also the retry when the title couldn't be shown, which
+     * the server counts as another view, as reopening the screen would be.
+     */
     fun load(): Job = viewModelScope.launch {
-        // Restored after process death, the store starts empty and the title can't be found.
-        if (!store.state.value.hasLoaded) store.load()
-        val title = store.state.value.items(titleId).firstOrNull() ?: return@launch
-        if (title.mediaType != MediaType.TV || seasonsLoading || seasons.isNotEmpty()) return@launch
-        seasonsLoading = true
+        loadError = null
+        // With copies already held, the seasons needn't wait for the read.
+        loadSeasons()
         try {
-            seasons = assetService.fetchSeasons(titleId)
+            val read = store.refreshTitle(titleId)
+            titleKnown = true
+            if (read != null && read.items.isEmpty() && !isBusy) toastStore.show(NO_LONGER_OWNED)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The screen says "Season information unavailable."
-            seasons = emptyList()
-        } finally {
-            seasonsLoading = false
+            // Copies already held stay on screen as they were.
+            if (store.state.value.items(titleId).isEmpty()) loadError = e.userFacingMessage
+        }
+        loadSeasons()
+    }
+
+    private fun loadSeasons() {
+        val title = store.state.value.items(titleId).firstOrNull() ?: return
+        if (title.mediaType != MediaType.TV || seasonsRequested) return
+        seasonsRequested = true
+        seasonsLoading = true
+        viewModelScope.launch {
+            try {
+                seasons = assetService.fetchSeasons(titleId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The screen says "Season information unavailable."
+                seasons = emptyList()
+            } finally {
+                seasonsLoading = false
+            }
         }
     }
 
@@ -240,5 +285,10 @@ class LibraryItemDetailViewModel @Inject constructor(
         } finally {
             isUpdating = false
         }
+    }
+
+    private companion object {
+        /** When the read finds no copy left, as after a removal on another device. */
+        const val NO_LONGER_OWNED = "No longer in your library"
     }
 }

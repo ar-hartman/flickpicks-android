@@ -9,6 +9,7 @@ import retrofit2.http.GET
 import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 private const val LIBRARY_SOURCE = FlykSource.HEADER + ": " + FlykSource.LIBRARY_DETAIL
@@ -22,6 +23,16 @@ interface LibraryApi {
     @Headers(LIBRARY_SOURCE)
     @GET("v1/users/inventory/media")
     suspend fun fetchLibrary(@Query("page") page: Int, @Query("limit") limit: Int): PaginatedResponse<InventoryTitleDTO>
+
+    /**
+     * One owned title, in the shape [fetchLibrary] lists it. The server counts this request as the
+     * title's view from the library (`detailContext` LIBRARY, DEC-19, CLI-59), so the library's
+     * title screen calls it once per open, and no other screen calls it. 404 `not_found` once no
+     * copy of the title is owned.
+     */
+    @Headers(LIBRARY_SOURCE)
+    @GET("v1/users/inventory/media/{mediaItemId}")
+    suspend fun fetchTitle(@Path("mediaItemId") mediaItemId: String): InventoryTitleDTO
 
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/add")

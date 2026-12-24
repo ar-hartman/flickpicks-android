@@ -34,6 +34,8 @@ data class MediaItemImpl(
     val backdropUrl: String? = null,
     val season: String? = null,
     val overview: String,
+    /** The caller's copies of the title, on a title's own fetch only; null when not known (CLI-59). */
+    val ownedCopies: Int? = null,
 )
 
 /** Pairs an item with the row it was tapped from, so the detail screen can attribute the view. */
@@ -53,6 +55,7 @@ fun MediaMovieItemDTO.toMediaItemImpl(genres: GenreTranslator) = MediaItemImpl(
     posterUrl = posterUrl,
     backdropUrl = backdropUrl,
     overview = overview,
+    ownedCopies = ownedCopies,
 )
 
 fun MediaTVItemDTO.toMediaItemImpl(genres: GenreTranslator) = MediaItemImpl(
@@ -69,6 +72,7 @@ fun MediaTVItemDTO.toMediaItemImpl(genres: GenreTranslator) = MediaItemImpl(
     posterUrl = posterUrl,
     backdropUrl = backdropUrl,
     overview = overview,
+    ownedCopies = ownedCopies,
 )
 
 fun MediaItem.toMediaItemImpl(genres: GenreTranslator): MediaItemImpl = when (this) {
