@@ -85,6 +85,7 @@ import com.flykpicks.android.model.summary
 import com.flykpicks.android.ui.components.AsyncPosterImage
 import com.flykpicks.android.ui.components.BarcodeScannerView
 import com.flykpicks.android.ui.components.DecoButton
+import com.flykpicks.android.ui.components.DisputeSection
 import com.flykpicks.android.ui.components.PreviewMediaItems
 import com.flykpicks.android.ui.components.SheetErrorCard
 import com.flykpicks.android.ui.components.SheetTopBar
@@ -146,9 +147,26 @@ fun BarcodeFlowSheet(viewModel: BarcodeScanViewModel, onOpenTitle: (MediaItemImp
             ),
             onBackToForm = viewModel::backToForm,
             onAccept = { viewModel.accept()?.let(onOpenTitle) },
+            dispute = DisputeStepUi(
+                form = viewModel.dispute.ui(),
+                isPreparing = viewModel.preparingDispute,
+                actions = viewModel.dispute.actions(onSend = { viewModel.sendDispute() }),
+                onStart = { viewModel.startDispute() },
+                onCancel = viewModel::cancelDispute,
+            ),
         )
     }
 }
+
+/** The dispute link on the scan result, and the form it opens (DEC-32, CLI-60). */
+internal class DisputeStepUi(
+    /** Null while the form is closed. */
+    val form: DisputeFormUi? = null,
+    val isPreparing: Boolean = false,
+    val actions: DisputeFormActions = DisputeFormActions(),
+    val onStart: () -> Unit = {},
+    val onCancel: () -> Unit = {},
+)
 
 /** What the unknown-title step shows, besides the barcode. */
 @Immutable
@@ -210,6 +228,7 @@ internal fun BarcodeFlowContent(
     formActions: SubmissionFormActions,
     onBackToForm: () -> Unit,
     onAccept: () -> Unit,
+    dispute: DisputeStepUi = DisputeStepUi(),
 ) {
     when (phase) {
         BarcodeScanPhase.Scanning, is BarcodeScanPhase.Resolving ->
@@ -217,6 +236,8 @@ internal fun BarcodeFlowContent(
         is BarcodeScanPhase.Found -> TitleStep(
             barTitle = "Title Found",
             item = phase.item,
+            // Left out while nobody has named the format (DEC-09).
+            formats = phase.format?.let { caseFormatsText(it.displayName, phase.alsoIncludes) },
             edition = phase.edition?.summary(tagLabels),
             showsOverview = false,
             accept = "View Details",
@@ -224,7 +245,11 @@ internal fun BarcodeFlowContent(
             onAccept = onAccept,
             onReject = onScanAgain,
             onScanAgain = onScanAgain,
+            details = { DisputeSection(phase.yourDispute, dispute.isPreparing, dispute.onStart, Modifier.padding(top = 12.dp)) },
         )
+        is BarcodeScanPhase.Disputing -> StepPage("Report a Problem", onScanAgain = dispute.onCancel, cancelLabel = "Cancel") {
+            dispute.form?.let { BarcodeDisputeFormContent(it, dispute.actions) }
+        }
         is BarcodeScanPhase.Unknown -> UnknownTitleStep(phase.upc, submission, formActions, onScanAgain)
         BarcodeScanPhase.Submitting -> SubmittingStep()
         is BarcodeScanPhase.Confirming -> TitleStep(
@@ -268,15 +293,16 @@ private fun CameraStep(isResolving: Boolean, scanner: @Composable (Boolean) -> U
 
 /** A grouped page under a bar with "Scan Again" (iOS's cancellation toolbar item) and [title]. */
 @Composable
-private fun StepPage(
+internal fun StepPage(
     title: String,
     onScanAgain: (() -> Unit)?,
     background: Color = FlykColors.GroupedBackground,
+    cancelLabel: String = "Scan Again",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(background)) {
         Box(Modifier.padding(horizontal = 8.dp)) {
-            SheetTopBar(title, onScanAgain, enabled = true, cancelLabel = "Scan Again")
+            SheetTopBar(title, onScanAgain, enabled = true, cancelLabel = cancelLabel)
         }
         content()
     }
@@ -295,6 +321,10 @@ private fun TitleStep(
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onScanAgain: () -> Unit,
+    /** The release's formats, e.g. "4K UHD + Blu-Ray", for a scanned title. */
+    formats: String? = null,
+    /** Under the details: the dispute link, for a scanned title. */
+    details: (@Composable () -> Unit)? = null,
 ) {
     StepPage(barTitle, onScanAgain) {
         Column(
@@ -323,10 +353,14 @@ private fun TitleStep(
                 )
                 Text(item.releaseDate.take(4), style = FlykType.Subheadline.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass)
                 Text(item.genre, style = FlykType.Subheadline, color = FlykColors.Ink.copy(alpha = 0.6f), textAlign = TextAlign.Center)
+                formats?.let {
+                    Text(it, style = FlykType.Footnote.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                }
                 edition?.let {
                     Text(it, style = FlykType.Footnote.copy(fontWeight = FontWeight.Medium), color = FlykColors.Ink.copy(alpha = 0.7f), textAlign = TextAlign.Center)
                 }
             }
+            details?.invoke()
             if (showsOverview && item.overview.isNotEmpty()) {
                 Spacer(Modifier.size(20.dp))
                 Text(
@@ -455,7 +489,7 @@ private fun UnknownTitleStep(
 
 /** The tags, grouped as EP-093 groups them; the edition name pre-picks the ones it suggests. */
 @Composable
-private fun EditionTagPicker(tags: List<EditionTagDTO>, selected: Set<String>, onToggle: (String) -> Unit) {
+internal fun EditionTagPicker(tags: List<EditionTagDTO>, selected: Set<String>, onToggle: (String) -> Unit) {
     val grouped = tags.groupBy { EditionTagGroup.of(it.group) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FormLabel("Tags")
@@ -474,15 +508,16 @@ private fun EditionTagPicker(tags: List<EditionTagDTO>, selected: Set<String>, o
 }
 
 @Composable
-private fun TagChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
+internal fun TagChip(label: String, isSelected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Text(
         label,
         modifier = Modifier
+            .alpha(if (enabled) 1f else 0.4f)
             .clip(shape)
             .background(if (isSelected) FlykColors.Brass.copy(alpha = 0.18f) else SegmentTrack)
             .border(1.dp, if (isSelected) FlykColors.Brass else Color.Transparent, shape)
-            .toggleable(value = isSelected, role = Role.Checkbox, onValueChange = { onClick() })
+            .toggleable(value = isSelected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
             .padding(horizontal = 12.dp, vertical = 6.dp),
         style = FlykType.Footnote.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
         color = FlykColors.Ink,
@@ -491,7 +526,7 @@ private fun TagChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
 
 /** Approved labels for what's typed (EP-092). Tapping one fills the field; typed text is sent otherwise. */
 @Composable
-private fun LabelSuggestions(names: List<String>, onPick: (String) -> Unit) {
+internal fun LabelSuggestions(names: List<String>, onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         names.forEach { name ->
             Text(
@@ -596,35 +631,35 @@ private fun PhotoSlot(
 }
 
 @Composable
-private fun FieldNote(text: String, isProblem: Boolean = false) {
+internal fun FieldNote(text: String, isProblem: Boolean = false) {
     Text(text, style = FlykType.Footnote, color = if (isProblem) FlykColors.DangerRed else FlykColors.InkMuted)
 }
 
-private fun String.digits(max: Int) = filter(Char::isDigit).take(max)
+internal fun String.digits(max: Int) = filter(Char::isDigit).take(max)
 
 @Composable
-private fun FormCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun FormCard(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().sheetCard().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 
 @Composable
-private fun FormLabel(text: String) {
+internal fun FormLabel(text: String) {
     Text(text, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(text, style = FlykType.Caption.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp), color = FlykColors.Ink.copy(alpha = 0.45f))
 }
 
 @Composable
-private fun FormDivider() {
+internal fun FormDivider() {
     HorizontalDivider(Modifier.alpha(0.35f), thickness = 0.5.dp, color = FlykColors.GroupedSeparator)
 }
 
 /** A label, and a borderless field right-aligned beside it (iOS `inputRow`). */
 @Composable
-private fun FormInputRow(
+internal fun FormInputRow(
     label: String,
     placeholder: String,
     value: String,
@@ -641,7 +676,7 @@ private fun FormInputRow(
 }
 
 @Composable
-private fun FormField(
+internal fun FormField(
     label: String,
     placeholder: String,
     value: String,
@@ -671,11 +706,11 @@ private fun FormField(
 }
 
 // iOS placeholderText, light mode.
-private val FormPlaceholderText = Color(0x4D3C3C43)
+internal val FormPlaceholderText = Color(0x4D3C3C43)
 
 /** iOS's segmented control: a gray track with the choice on a white thumb. */
 @Composable
-private fun <T> SegmentedPicker(
+internal fun <T> SegmentedPicker(
     options: List<T>,
     selected: T,
     label: (T) -> String,
@@ -723,7 +758,7 @@ private fun <T> SegmentedPicker(
 }
 
 // iOS tertiarySystemFill, light mode.
-private val SegmentTrack = Color(0x1F767680)
+internal val SegmentTrack = Color(0x1F767680)
 
 // MARK: Previews
 

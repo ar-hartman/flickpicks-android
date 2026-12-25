@@ -90,16 +90,7 @@ fun TVSeasonDetailScreen(viewModel: LibraryItemDetailViewModel, seasonNumber: In
         onRemoveSeason = { viewModel.removeSeason(it, seasonNumber) },
     )
 
-    viewModel.edit?.let { edit ->
-        EditLibraryItemSheet(
-            state = edit.sheet,
-            onFormatChange = viewModel::selectFormat,
-            onConditionChange = viewModel::selectCondition,
-            onSave = { viewModel.saveEdit() },
-            onCancel = viewModel::cancelEdit,
-            onRemove = { viewModel.removeEdited() },
-        )
-    }
+    LibraryCopySheets(viewModel)
 
     if (viewModel.pendingCopyRemoval != null) {
         AlertDialog(

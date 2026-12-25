@@ -1,6 +1,7 @@
 package com.flykpicks.android.api.endpoints
 
 import com.flykpicks.android.api.json.Lenient
+import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItem
 import com.flykpicks.android.model.MediaMovieItemDTO
@@ -8,6 +9,7 @@ import com.flykpicks.android.model.MediaTVItemDTO
 import com.flykpicks.android.model.SeasonSummaryDTO
 import com.squareup.moshi.JsonClass
 import okhttp3.MultipartBody
+import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.Headers
@@ -101,16 +103,45 @@ interface MediaApi {
         @Part("submission") submission: BarcodeSubmission,
         @Part photos: List<MultipartBody.Part>,
     ): BarcodeSubmissionResponse
+
+    /**
+     * EP-029d (LIB-09, DEC-32): "these details are wrong". Sends the fields the user changed;
+     * filing again replaces the caller's open dispute of the barcode. 422 `no_change`,
+     * `season_not_found` or `no_match`; 404 when the barcode has no release; 400 for a field
+     * the server refused; 429 and 502 only for a title named in words.
+     */
+    @POST("v1/search/barcode/disputes")
+    suspend fun disputeBarcode(@Body request: BarcodeDisputeRequest): BarcodeDisputeDTO
+
+    /**
+     * EP-030b (LIB-12): every release on file for a title. The dispute form reads a release's
+     * seasons and barcode here, which the scan's answer and a copy don't carry (CLI-60).
+     */
+    @GET("v1/media/{flyksId}/releases")
+    suspend fun releases(@Path("flyksId") flyksId: String): List<TitleReleaseDTO>
 }
 
 /**
- * What a barcode resolves to: the title, and the release's edition (DEC-45). Since DEP-16 the
- * title comes in an envelope; before, the body was the bare title. The release's `format`,
- * `status` and the caller's open dispute are in the answer too, unread until the apps handle
- * them (CLI-27, CLI-31). `item` was null only in answers to DEP-16's flags, which are gone.
+ * What a barcode resolves to (EP-029a): the title, and the release's formats and edition
+ * (DEC-45). Since DEP-16 the title comes in an envelope; before, the body was the bare title.
+ * `item` was null only in answers to DEP-16's flags, which are gone.
+ *
+ * Since LIB-09 (DEC-32) the release is what its first submitter said ([status] `PROVISIONAL`)
+ * or what an admin decided (`VERIFIED`), and [yourDispute] is the caller's own open dispute of
+ * it, never anyone else's (CLI-60).
  */
 @JsonClass(generateAdapter = true)
-data class BarcodeLookupResponse(val item: MediaItem?, val edition: EditionDTO? = null)
+data class BarcodeLookupResponse(
+    val item: MediaItem?,
+    val edition: EditionDTO? = null,
+    /** `MediaFormat` raw value: the release's main disc. `UNKNOWN` while nobody has named one. */
+    val format: String? = null,
+    /** The case's other formats, in tier order (LIB-11); empty for a single disc. */
+    val alsoIncludes: List<String> = emptyList(),
+    /** `PROVISIONAL` or `VERIFIED`. */
+    val status: String? = null,
+    val yourDispute: BarcodeDisputeDTO? = null,
+)
 
 /** EP-029b's `submission` part (`MediaSubmissionRequest`). Absent fields are left out of the JSON. */
 @JsonClass(generateAdapter = true)
@@ -135,6 +166,52 @@ data class BarcodeSubmission(
 
 @JsonClass(generateAdapter = true)
 data class BarcodeSubmissionResponse(val item: MediaItem)
+
+/**
+ * EP-029d's body (`BarcodeDisputeRequest`). A null field is left out of the JSON and isn't
+ * disputed; `""` or an empty list says the release should have none.
+ */
+@JsonClass(generateAdapter = true)
+data class BarcodeDisputeRequest(
+    /** The raw scanner string, or a dispute's `upc`; the server normalizes either. */
+    val upc: String,
+    /** The right title, named outright; it wins over [title] and searches nothing. */
+    val mediaItemFlyksID: String? = null,
+    /** The right title in words, as printed on the case. Costs a search (DEC-08). */
+    val title: String? = null,
+    /** `movie` or `tv`; sent with [title]. */
+    val mediaType: String? = null,
+    /** A hint with [title]. */
+    val year: Int? = null,
+    /** `MediaFormat.raw`, never `UNKNOWN`. */
+    val format: String? = null,
+    /** `MediaFormat.raw` values: the case's other formats. */
+    val alsoIncludes: List<String>? = null,
+    val editionName: String? = null,
+    val editionTags: List<String>? = null,
+    val studioLabel: String? = null,
+    /** At most 16 characters. */
+    val regionCode: String? = null,
+    /** 1 to 999. */
+    val discCount: Int? = null,
+    /** The seasons the release holds, as numbers 0 to 200. None on a movie. */
+    val seasons: List<Int>? = null,
+    val outOfPrint: Boolean? = null,
+)
+
+/** One release of a title (EP-030b's `TitleReleaseDTO`). */
+@JsonClass(generateAdapter = true)
+data class TitleReleaseDTO(
+    val mediaReleaseId: String,
+    /** As the case prints it: 12 digits for a UPC-A, 13 for an EAN-13. */
+    val upc: String,
+    val format: String,
+    val alsoIncludes: List<String> = emptyList(),
+    val status: String? = null,
+    val edition: EditionDTO? = null,
+    /** Ascending; empty for a movie and when the release's seasons aren't known. */
+    val seasons: List<Int> = emptyList(),
+)
 
 /** What the edition form offers (LIB-07, DEC-45). */
 interface EditionApi {

@@ -4,8 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.service.AssetService
+import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.service.GenreService
 import com.flykpicks.android.service.LibraryService
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.testing.HEAT_BLURAY
@@ -57,6 +60,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val PEAKS_SEASONS_PATH = "v1/media/tv/peaks/seasons"
+private const val DISPUTES_PATH = "v1/search/barcode/disputes"
 
 /** The title and season screens' shared ViewModel, against the production networking stack. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -110,11 +114,15 @@ class LibraryItemDetailViewModelTest {
             put(NavRoutes.ARG_TITLE_ID, titleId)
             if (source != null) put(NavRoutes.ARG_SOURCE, source)
         }
+        val editions = EditionService(net.api())
         return LibraryItemDetailViewModel(
             SavedStateHandle(args),
             store,
             AssetService(net.api(), net.genres),
             toasts,
+            BarcodeService(net.api(), net.genres),
+            editions,
+            EditionTagStore(editions),
         ).also { vm -> if (awaitRead) eventually { vm.titleKnown || vm.loadError != null } }
     }
 
@@ -582,5 +590,163 @@ class LibraryItemDetailViewModelTest {
         assertEquals("Something went wrong. Try again.", vm.updateError)
         assertFalse(vm.seasonScreenShouldClose)
         assertEquals(1, vm.library.value.items(forTitleId = "peaks").size)
+    }
+
+    // MARK: Scanned copies and disputes (CLI-60)
+
+    private val reportJson =
+        """{"reviewId":"r1","upc":"00012569593466","status":"OPEN","fields":["TITLE"],"proposed":{"mediaItemFlyksID":"heat2","title":"Heat 2","mediaType":"movie"}}"""
+
+    private val scannedHeat = TestCopy(
+        "heat-scan", format = "FOUR_K_ULTRA_HD", condition = "GOOD", addedVia = "SCAN", mediaReleaseId = "rel-1",
+        alsoIncludes = """["BLURAY","DIGITAL"]""",
+        releaseEdition = """{"editionName":"Director's Definitive Edition","editionTags":[],"studioLabel":"Fox","regionCode":"A","discCount":2,"outOfPrint":null}""",
+    )
+
+    private val heatReleasesPath = "v1/media/heat/releases"
+
+    private fun heatReleaseJson(id: String = "rel-1") =
+        """[{"mediaReleaseId":"$id","upc":"012569593466","format":"FOUR_K_ULTRA_HD","alsoIncludes":["BLURAY","DIGITAL"],"status":"PROVISIONAL","edition":{"editionName":"Director's Definitive Edition","editionTags":[],"studioLabel":"Fox","regionCode":"A","discCount":2,"outOfPrint":null},"seasons":[]}]"""
+
+    @Test
+    fun aScannedCopysSheet_showsItsFormatsAndEditionReadOnly() {
+        loadLibrary(heatJson(scannedHeat, HEAT_DVD))
+        val vm = viewModel("heat")
+
+        vm.startEditing(copy("heat-scan"))
+        val scanned = checkNotNull(vm.edit!!.sheet.scanned)
+        assertEquals("4K UHD + Blu-Ray + Digital", scanned.formats)
+        assertEquals("Director's Definitive Edition · Fox", scanned.edition)
+        assertNull(scanned.openDispute)
+
+        vm.startEditing(copy("heat-dvd"))
+        assertNull("a copy added by hand keeps its format picker", vm.edit!!.sheet.scanned)
+    }
+
+    @Test
+    fun aScannedCopyNobodyNamedTheFormatOf_isNotSure_andGoesBackAsItCame() {
+        val unsure = scannedHeat.copy(format = "UNKNOWN", alsoIncludes = "[]")
+        loadLibrary(heatJson(unsure))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(unsure.copy(condition = "VERY_GOOD"))))
+
+        vm.startEditing(copy("heat-scan"))
+        assertEquals("Not sure", vm.edit!!.sheet.scanned?.formats)
+        vm.selectCondition(ItemCondition.VERY_GOOD)
+        vm.saveEdit().await()
+
+        assertEquals(
+            """{"mediaInventoryItemID":"heat-scan","format":"UNKNOWN","condition":"VERY_GOOD"}""",
+            routes.bodyOf(LIBRARY_UPDATE_PATH),
+        )
+        assertNull(vm.edit)
+    }
+
+    @Test
+    fun scannedCopyLocked_isWordedAsOnIOS() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, errorJson(400, "scanned_copy_locked", "A scanned copy's format is its release's"))
+
+        vm.startEditing(copy("heat-scan"))
+        vm.selectCondition(ItemCondition.VERY_GOOD)
+        vm.saveEdit().await()
+
+        assertEquals(
+            "This copy was added by scanning its barcode, so its format is the barcode’s and can’t be changed here.",
+            vm.edit!!.sheet.errorMessage,
+        )
+    }
+
+    @Test
+    fun aCopysDispute_readsItsReleaseFromTheTitlesList_neverTheScan() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(heatReleasesPath, json(heatReleaseJson()))
+
+        vm.startEditing(copy("heat-scan"))
+        vm.startDispute().await()
+
+        assertNull("the form takes the sheet's place", vm.edit)
+        val form = checkNotNull(vm.dispute.form)
+        assertEquals("012569593466", form.release.upc)
+        assertEquals("Heat", form.fields.title)
+        assertEquals("1999", form.release.year)
+        assertEquals(MediaFormat.UHD_4K, form.fields.format)
+        assertEquals(setOf(MediaFormat.BLURAY, MediaFormat.DIGITAL), form.fields.alsoIncludes)
+        assertEquals("2", form.fields.discCount)
+        assertTrue("a scan read counts as a scan", routes.requestsTo("v1/search/barcode").isEmpty())
+    }
+
+    @Test
+    fun aCopyItsReportMoved_usesItsOwnValues_andTheReportsBarcode() {
+        loadLibrary(heatJson(scannedHeat.copy(openDispute = reportJson)))
+        val vm = viewModel("heat")
+        // The release is mapped to the title the copy left, so this title doesn't list it.
+        routes.on(heatReleasesPath, json("[]"))
+
+        vm.startEditing(copy("heat-scan"))
+        assertEquals(listOf("TITLE"), vm.edit!!.sheet.scanned?.openDispute?.fields)
+        vm.startDispute().await()
+
+        val form = checkNotNull(vm.dispute.form)
+        assertEquals("00012569593466", form.release.upc)
+        assertNull(form.release.title)
+        assertEquals("Heat 2", form.fields.title)
+        assertEquals(MediaFormat.UHD_4K, form.fields.format)
+        assertEquals("Fox", form.fields.studioLabel)
+    }
+
+    @Test
+    fun aCopyWhoseBarcodeCantBeFound_saysSoOnTheSheet() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(heatReleasesPath, json(heatReleaseJson(id = "rel-other")))
+
+        vm.startEditing(copy("heat-scan"))
+        vm.startDispute().await()
+
+        assertNull(vm.dispute.form)
+        assertEquals("We couldn’t find this disc’s barcode. Scan the disc to report a problem.", vm.edit!!.sheet.errorMessage)
+        assertEquals(false, vm.edit!!.sheet.scanned?.isPreparingDispute)
+    }
+
+    @Test
+    fun aReportFromTheLibrary_thanksTheUser_andReadsTheWholeLibraryAgain() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(heatReleasesPath, json(heatReleaseJson()))
+        vm.startEditing(copy("heat-scan"))
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, json(reportJson.replace("\"TITLE\"", "\"STUDIO_LABEL\"")))
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(scannedHeat.copy(openDispute = reportJson)))))
+
+        vm.dispute.edit { it.copy(studioLabel = "Criterion") }
+        vm.sendDispute().await()
+
+        assertEquals("""{"upc":"012569593466","studioLabel":"Criterion"}""", routes.bodyOf(DISPUTES_PATH))
+        assertEquals(ToastMessage("Thanks. We’ll review your report."), toasts.current.value)
+        routes.awaitRequests(LIBRARY_PATH, 2)
+        eventually { store.state.value.item("heat-scan")?.openDispute != null }
+        assertEquals("the title's own read counts a view, so it isn't used", 1, routes.requestsTo(libraryTitlePath("heat")).size)
+        assertNull(vm.dispute.form)
+    }
+
+    @Test
+    fun aTitleReportThatMovesTheLastCopy_closesTheTitle() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(heatReleasesPath, json(heatReleaseJson()))
+        vm.startEditing(copy("heat-scan"))
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, json(reportJson))
+        // The server moved the copy under Heat 2.
+        routes.on(LIBRARY_PATH, json(libraryPageJson(inventoryTitleJson("heat2", "Heat 2", scannedHeat.copy(openDispute = reportJson)))))
+
+        vm.dispute.edit { it.copy(title = "Heat 2") }
+        vm.sendDispute().await()
+
+        eventually { vm.isGone(vm.library.value) }
+        assertEquals(1, vm.library.value.items("heat2").size)
     }
 }

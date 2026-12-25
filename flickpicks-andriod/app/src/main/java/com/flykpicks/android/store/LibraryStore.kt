@@ -162,9 +162,12 @@ class LibraryStore @Inject constructor(
         }
     }
 
-    /** Shows the new format and condition at once; a failure puts the old ones back. */
-    suspend fun updateItem(itemId: String, format: MediaFormat, condition: ItemCondition) {
-        mutate(PendingEdit.Update(itemId, format, condition)) { libraryService.updateItem(itemId, format, condition) }
+    /**
+     * Shows the new format and condition at once; a failure puts the old ones back. [formatRaw]
+     * is the format as sent, for a scanned copy whose format goes back as the server gave it.
+     */
+    suspend fun updateItem(itemId: String, format: MediaFormat, condition: ItemCondition, formatRaw: String = format.raw) {
+        mutate(PendingEdit.Update(itemId, format, condition)) { libraryService.updateItem(itemId, format, condition, formatRaw) }
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.UserFacingError
 import com.flykpicks.android.api.endpoints.AddMediaItemToLibraryPayload
 import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.api.endpoints.LibraryApi
@@ -17,6 +18,15 @@ import com.flykpicks.android.model.toTitleChange
 import com.flykpicks.android.util.GenreTranslator
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Why a copy's change (EP-041) was refused, in the app's words. */
+sealed class LibraryUpdateError(detail: String) : Exception(detail), UserFacingError {
+    /** `400 scanned_copy_locked`: a scanned copy's format is its barcode's (DEC-33). Same words as iOS. */
+    data object ScannedCopyLocked : LibraryUpdateError("scanned_copy_locked") {
+        override val userMessage
+            get() = "This copy was added by scanning its barcode, so its format is the barcode’s and can’t be changed here."
+    }
+}
 
 /**
  * The user's library, flattened to one item per unit. [fetchLibrary] reads all of it; a change
@@ -74,12 +84,19 @@ class LibraryService @Inject constructor(
     suspend fun removeItem(inventoryItemId: String): LibraryTitleChange =
         api.removeItem(RemoveMediaItemPayload(inventoryItemId)).toTitleChange(genres)
 
+    /**
+     * [formatRaw] is the format as sent: a scanned copy's is sent back as the server gave it,
+     * since its format can't change and may be one the app has no case for (CLI-57).
+     */
     suspend fun updateItem(
         inventoryItemId: String,
         format: MediaFormat,
         condition: ItemCondition,
+        formatRaw: String = format.raw,
     ): LibraryTitleChange =
-        api.updateItem(UpdateInventoryItemPayload(inventoryItemId, format.raw, condition.raw)).toTitleChange(genres)
+        mapHttpErrors({ if (it.status == 400 && it.serverCode == SCANNED_COPY_LOCKED) LibraryUpdateError.ScannedCopyLocked else null }) {
+            api.updateItem(UpdateInventoryItemPayload(inventoryItemId, formatRaw, condition.raw)).toTitleChange(genres)
+        }
 
     /**
      * Never pass an empty [ownedSeasons] (400): remove the unit instead, or pass
@@ -100,6 +117,9 @@ class LibraryService @Inject constructor(
     private fun List<InventoryTitleDTO>.flatten(): List<LibraryItemImpl> = flatMap { it.toLibraryItems(genres) }
 
     private companion object {
+        /** EP-041's refusal of a different format on a scanned copy (LIB-10, DEC-33). */
+        const val SCANNED_COPY_LOCKED = "scanned_copy_locked"
+
         /** The single-title read's 404 code: the user owns no copy of the title. */
         const val NOT_OWNED = "not_found"
 

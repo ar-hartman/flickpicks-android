@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -51,10 +52,15 @@ import com.flykpicks.android.ui.components.DetailHeroBanner
 import com.flykpicks.android.ui.components.EditLibraryItemSheet
 import com.flykpicks.android.ui.components.GroupedCard
 import com.flykpicks.android.ui.components.GroupedDivider
+import com.flykpicks.android.ui.components.GroupedSheet
 import com.flykpicks.android.ui.components.LoadErrorNotice
+import com.flykpicks.android.ui.components.SheetTopBar
 import com.flykpicks.android.ui.components.TopBandDefaults
 import com.flykpicks.android.ui.components.TopBandWithBack
 import com.flykpicks.android.ui.components.rememberSecondsUntil
+import com.flykpicks.android.ui.screens.search.BarcodeDisputeFormContent
+import com.flykpicks.android.ui.screens.search.actions
+import com.flykpicks.android.ui.screens.search.ui
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
@@ -96,6 +102,17 @@ fun LibraryItemDetailScreen(
         onAddAllSeasons = { viewModel.addAllSeasons(it) },
     )
 
+    LibraryCopySheets(viewModel)
+
+    viewModel.updateError?.let { message -> SeasonUpdateErrorDialog(message, viewModel::dismissUpdateError) }
+}
+
+/**
+ * A copy's edit sheet, and the dispute form a scanned copy's sheet opens in its place (CLI-60).
+ * The title and season screens both show them.
+ */
+@Composable
+internal fun LibraryCopySheets(viewModel: LibraryItemDetailViewModel) {
     viewModel.edit?.let { edit ->
         EditLibraryItemSheet(
             state = edit.sheet,
@@ -104,10 +121,17 @@ fun LibraryItemDetailScreen(
             onSave = { viewModel.saveEdit() },
             onCancel = viewModel::cancelEdit,
             onRemove = { viewModel.removeEdited() },
+            onDispute = { viewModel.startDispute() },
         )
     }
-
-    viewModel.updateError?.let { message -> SeasonUpdateErrorDialog(message, viewModel::dismissUpdateError) }
+    viewModel.dispute.ui()?.let { form ->
+        GroupedSheet(isBusy = form.isSending, onDismiss = viewModel::cancelDispute) {
+            Box(Modifier.padding(horizontal = 8.dp)) {
+                SheetTopBar("Report a Problem", viewModel::cancelDispute, enabled = !form.isSending)
+            }
+            BarcodeDisputeFormContent(form, viewModel.dispute.actions(onSend = { viewModel.sendDispute() }))
+        }
+    }
 }
 
 @Composable
@@ -236,6 +260,13 @@ private fun CopyRow(copy: LibraryItemImpl, onEdit: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(copy.format.displayName, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
             Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.55f))
+            // The user's own report of the copy's release (LIB-09); nobody else sees it.
+            if (copy.openDispute != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Schedule, contentDescription = null, tint = FlykColors.Brass, modifier = Modifier.size(11.dp))
+                    Text("Under review", style = FlykType.Caption.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass)
+                }
+            }
             if (copy.dateAdded != null) {
                 Text(
                     "Added ${DateFormatting.displayDate(copy.dateAdded)}",

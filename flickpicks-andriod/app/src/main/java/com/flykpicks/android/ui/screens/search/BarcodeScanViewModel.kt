@@ -12,6 +12,7 @@ import com.flykpicks.android.image.BackPhotoBarcodeReader
 import com.flykpicks.android.image.DiscPhoto
 import com.flykpicks.android.image.DiscPhotoEncoder
 import com.flykpicks.android.image.barcodesMatch
+import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.MediaFormat
@@ -22,6 +23,7 @@ import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.service.SubmissionPhotos
 import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.GenreStore
+import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.store.SearchStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -39,8 +41,21 @@ sealed interface BarcodeScanPhase {
     /** A barcode was read and is being looked up. The camera stays up behind a spinner. */
     data class Resolving(val upc: String) : BarcodeScanPhase
 
-    /** The barcode is a catalog title, released in [edition] (DEC-45). */
-    data class Found(val item: MediaItemImpl, val edition: EditionDTO? = null) : BarcodeScanPhase
+    /**
+     * The barcode is a catalog title, released in [edition] (DEC-45) on [format] and
+     * [alsoIncludes]. [yourDispute] is the user's open report of the release (LIB-09).
+     */
+    data class Found(
+        val item: MediaItemImpl,
+        val edition: EditionDTO? = null,
+        /** Null when the release's format is `UNKNOWN`: nobody has named one. */
+        val format: MediaFormat? = null,
+        val alsoIncludes: List<MediaFormat> = emptyList(),
+        val yourDispute: BarcodeDisputeDTO? = null,
+    ) : BarcodeScanPhase
+
+    /** The user is reporting a problem with [found]'s details (DEC-32); the form is [BarcodeScanViewModel.dispute]. */
+    data class Disputing(val found: Found) : BarcodeScanPhase
 
     /** No title is mapped to the barcode (or the lookup failed): the user describes the disc. */
     data class Unknown(val upc: String) : BarcodeScanPhase
@@ -169,7 +184,15 @@ class BarcodeScanViewModel @Inject constructor(
     private val backPhotoReader: BackPhotoBarcodeReader,
     private val genreStore: GenreStore,
     private val searchStore: SearchStore,
+    private val libraryStore: LibraryStore,
 ) : ViewModel() {
+
+    /** The dispute form, while [phase] is [BarcodeScanPhase.Disputing]. */
+    val dispute = BarcodeDisputeEditor(viewModelScope, service, editions, tagStore)
+
+    /** The found step's dispute link is reading what the form needs (a series' seasons). */
+    var preparingDispute by mutableStateOf(false)
+        private set
 
     var isOpen by mutableStateOf(false)
         private set
@@ -257,7 +280,8 @@ class BarcodeScanViewModel @Inject constructor(
                 genreStore.loadIfNeeded()
                 val release = service.lookupBarcode(raw)
                 if (release == null) photosRequired = true
-                release?.let { BarcodeScanPhase.Found(it.item, it.edition) } ?: BarcodeScanPhase.Unknown(raw)
+                release?.let { BarcodeScanPhase.Found(it.item, it.edition, it.format, it.alsoIncludes, it.yourDispute) }
+                    ?: BarcodeScanPhase.Unknown(raw)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -404,6 +428,47 @@ class BarcodeScanViewModel @Inject constructor(
         return item
     }
 
+    /**
+     * "Something wrong with these details?" or "Change Your Report": opens the dispute form on
+     * the release, overlaid by the user's open report of it. A series first reads its release's
+     * seasons (EP-030b), which the scan doesn't carry.
+     */
+    fun startDispute(): Job? {
+        val found = phase as? BarcodeScanPhase.Found ?: return null
+        val upc = upc ?: return null
+        if (preparingDispute) return null
+        preparingDispute = true
+        return start {
+            try {
+                val release = service.disputedRelease(upc, found)
+                dispute.open(release, found.yourDispute)
+                phase = BarcodeScanPhase.Disputing(found)
+            } finally {
+                preparingDispute = false
+            }
+        }
+    }
+
+    /** "Cancel" on the form: back to the scan result as it was. */
+    fun cancelDispute() {
+        val disputing = phase as? BarcodeScanPhase.Disputing ?: return
+        dispute.close()
+        phase = disputing.found
+    }
+
+    /**
+     * "Send Report". Once filed, the scan result shows the report as under review, which is the
+     * confirmation (no toast: the sheet covers them, as on iOS). A disputed title moves the
+     * user's scanned copies of the release under it, so the library is read again.
+     */
+    fun sendDispute(): Job? {
+        val disputing = phase as? BarcodeScanPhase.Disputing ?: return null
+        return dispute.send { filed ->
+            if (phase == disputing) phase = disputing.found.copy(yourDispute = filed)
+            if (BarcodeDisputeForm.FIELD_TITLE in filed.fields) viewModelScope.launch { libraryStore.load() }
+        }
+    }
+
     /** Tag name → label, for showing an edition. */
     val tagLabels: Map<String, String> get() = tags.associate { it.tag to it.label }
 
@@ -462,6 +527,8 @@ class BarcodeScanViewModel @Inject constructor(
         preparingPhoto = null
         photoError = null
         backPhotoCheck = null
+        dispute.close()
+        preparingDispute = false
     }
 
     internal companion object {

@@ -8,6 +8,15 @@ data class TestCopy(
     /** Null means the copy owns the whole series. */
     val seasons: List<Int>? = null,
     val appraisalSource: String = "DEFAULT",
+    /** `SCAN` for a copy added with a scanned barcode (LIB-10). */
+    val addedVia: String = "MANUAL",
+    val mediaReleaseId: String? = null,
+    /** The caller's open dispute of the copy's release, as JSON (LIB-09). */
+    val openDispute: String = "null",
+    /** `MediaFormat` tokens, as a JSON array (LIB-11). */
+    val alsoIncludes: String = "[]",
+    /** The release's `EditionDTO`, as JSON. */
+    val releaseEdition: String = "null",
 )
 
 /**
@@ -24,9 +33,10 @@ fun inventoryTitleJson(
     val copiesJson = copies.joinToString(",") { copy ->
         """
         {
-          "format": "${copy.format}", "alsoIncludes": [], "missingFormats": [], "condition": "${copy.condition}",
-          "appraisalValue": 12.5, "appraisalSource": "${copy.appraisalSource}", "mediaReleaseId": null,
-          "addedVia": "MANUAL", "openDispute": null, "releaseEdition": null, "quantity": 1,
+          "format": "${copy.format}", "alsoIncludes": ${copy.alsoIncludes}, "missingFormats": [], "condition": "${copy.condition}",
+          "appraisalValue": 12.5, "appraisalSource": "${copy.appraisalSource}",
+          "mediaReleaseId": ${copy.mediaReleaseId?.let { "\"$it\"" } ?: "null"},
+          "addedVia": "${copy.addedVia}", "openDispute": ${copy.openDispute}, "releaseEdition": ${copy.releaseEdition}, "quantity": 1,
           "units": [{"mediaInventoryItemId": "${copy.id}", "ownedSeasons": ${copy.seasons ?: "null"},
                      "dateAdded": "2026-02-01T00:00:00Z", "editionOverride": null,
                      "noLongerOwnedAt": null, "noLongerOwnedReason": null}]

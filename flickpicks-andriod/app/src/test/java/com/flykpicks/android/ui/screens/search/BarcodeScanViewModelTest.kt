@@ -11,6 +11,7 @@ import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.store.EditionTagStore
+import com.flykpicks.android.testing.LIBRARY_PATH
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.TestStores
@@ -48,6 +49,7 @@ private const val LOOKUP_PATH = "v1/search/barcode"
 private const val SUBMIT_PATH = "v1/media/submissions"
 private const val TAGS_PATH = "v1/editions/tags"
 private const val LABELS_PATH = "v1/labels"
+private const val DISPUTES_PATH = "v1/search/barcode/disputes"
 private const val UPC = "012569593466"
 
 /** EP-093's answer, cut down: two packaging tags, a cut, and a release tag. */
@@ -94,6 +96,7 @@ class BarcodeScanViewModelTest {
             backReader,
             stores.genres,
             stores.search,
+            stores.library,
         )
         routes.on(TAGS_PATH, json(TAGS_JSON))
         vm.open().await()
@@ -618,6 +621,7 @@ class BarcodeScanViewModelTest {
         val fresh = EditionService(net.api())
         vm = BarcodeScanViewModel(
             BarcodeService(net.api(), net.genres), fresh, EditionTagStore(fresh), encoder, backReader, stores.genres, stores.search,
+            stores.library,
         )
         routes.on(TAGS_PATH, status(500))
         vm.open().await()
@@ -814,6 +818,200 @@ class BarcodeScanViewModelTest {
         stores.search.reset()
 
         assertNull(stores.search.item("heat"))
+    }
+
+    // MARK: Disputes (CLI-60)
+
+    /** The user's open report, as the scan's `yourDispute` and EP-029d's answer carry it. */
+    private fun disputeJson(fields: String = "[\"FORMAT\"]", proposed: String = """{"format":"DVD","alsoIncludes":[]}""") =
+        """{"reviewId":"r1","upc":"00012569593466","status":"OPEN","fields":$fields,"proposed":$proposed,"createdAt":"2026-12-24T10:00:00Z","updatedAt":"2026-12-24T10:00:00Z"}"""
+
+    /** One release of a title, as EP-030b lists it. */
+    private fun releaseJson(upc: String, seasons: String) =
+        """{"mediaReleaseId":"rel-$upc","upc":"$upc","format":"BLURAY","alsoIncludes":[],"status":"PROVISIONAL","edition":{"editionName":null,"editionTags":[],"studioLabel":null,"regionCode":null,"discCount":null,"outOfPrint":null},"seasons":$seasons}"""
+
+    /** Scans [UPC] to [item]'s title, with the release's [edition] and the user's [yourDispute]. */
+    private fun scanFound(item: String = heat, edition: String = "null", yourDispute: String = "null") {
+        routes.on(
+            LOOKUP_PATH,
+            json("""{"item":$item,"format":"BLURAY","alsoIncludes":["DIGITAL"],"status":"PROVISIONAL","edition":$edition,"yourDispute":$yourDispute}"""),
+        )
+        vm.onBarcodeScanned(UPC).await()
+        assertTrue(vm.phase is BarcodeScanPhase.Found)
+    }
+
+    private val form get() = checkNotNull(vm.dispute.form)
+
+    @Test
+    fun aScan_carriesTheReleasesFormats_andTheUsersOwnReport() {
+        routes.on(
+            LOOKUP_PATH,
+            json("""{"item":$heat,"format":"FOUR_K_ULTRA_HD","alsoIncludes":["BLURAY","DIGITAL"],"status":"VERIFIED","edition":null,"yourDispute":${disputeJson()}}"""),
+        )
+        vm.onBarcodeScanned(UPC).await()
+
+        val found = vm.phase as BarcodeScanPhase.Found
+        assertEquals(MediaFormat.UHD_4K, found.format)
+        assertEquals(listOf(MediaFormat.BLURAY, MediaFormat.DIGITAL), found.alsoIncludes)
+        assertEquals(listOf("FORMAT"), found.yourDispute?.fields)
+    }
+
+    @Test
+    fun aReleaseWithNoFormatNamed_hasNone() {
+        routes.on(LOOKUP_PATH, json("""{"item":$heat,"format":"UNKNOWN","alsoIncludes":[],"status":"PROVISIONAL","edition":null,"yourDispute":null}"""))
+        vm.onBarcodeScanned(UPC).await()
+
+        assertNull((vm.phase as BarcodeScanPhase.Found).format)
+    }
+
+    @Test
+    fun aMovieDispute_opensOnTheRelease_withoutReadingItsReleases() {
+        scanFound(edition = """{"editionName":"Director's Definitive Edition","editionTags":["DIRECTORS_CUT"],"studioLabel":"Fox","regionCode":"A","discCount":2,"outOfPrint":true}""")
+
+        vm.startDispute().await()
+
+        assertTrue(vm.phase is BarcodeScanPhase.Disputing)
+        val f = form.fields
+        assertEquals("Heat", f.title)
+        assertEquals(SubmissionMediaType.MOVIE, f.mediaType)
+        assertEquals("", f.year)
+        assertEquals("1995", form.release.year)
+        assertEquals(MediaFormat.BLURAY, f.format)
+        assertEquals(setOf(MediaFormat.DIGITAL), f.alsoIncludes)
+        assertEquals("Director's Definitive Edition", f.editionName)
+        assertEquals(setOf("DIRECTORS_CUT"), f.editionTags)
+        assertEquals("2", f.discCount)
+        assertTrue(f.outOfPrint)
+        assertEquals("the scan's raw string is what the dispute sends", UPC, form.release.upc)
+        assertTrue("a movie has no seasons to read", routes.requestsTo("v1/media/heat/releases").isEmpty())
+    }
+
+    @Test
+    fun aSeriesDispute_readsItsReleasesSeasons_matchedByBarcode() {
+        scanFound(item = peaks)
+        routes.on("v1/media/peaks/releases", json("[${releaseJson("012569593467", "[9]")},${releaseJson("0012569593466", "[2,1]")}]"))
+
+        vm.startDispute().await()
+
+        assertEquals("1, 2", form.fields.seasons)
+        assertEquals(listOf(2, 1), form.release.seasons)
+        assertEquals(SubmissionMediaType.TV, form.fields.mediaType)
+    }
+
+    @Test
+    fun aSeriesWhoseReleasesCantBeRead_startsItsSeasonsBlank() {
+        scanFound(item = peaks)
+        routes.on("v1/media/peaks/releases", status(500))
+
+        vm.startDispute().await()
+
+        assertTrue(vm.phase is BarcodeScanPhase.Disputing)
+        assertEquals("", form.fields.seasons)
+        assertNull(form.release.seasons)
+    }
+
+    @Test
+    fun sendingAReport_postsOnlyWhatChanged_andTheResultShowsItUnderReview() {
+        scanFound()
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, json(disputeJson(fields = "[\"FORMAT\",\"DISC_COUNT\"]", proposed = """{"format":"DVD","alsoIncludes":[],"discCount":2}""")))
+
+        vm.dispute.edit { it.copy(format = MediaFormat.DVD, alsoIncludes = emptySet(), discCount = "2") }
+        vm.sendDispute().await()
+
+        assertEquals("""{"upc":"$UPC","format":"DVD","alsoIncludes":[],"discCount":2}""", routes.bodyOf(DISPUTES_PATH))
+        val found = vm.phase as BarcodeScanPhase.Found
+        assertEquals(listOf("FORMAT", "DISC_COUNT"), found.yourDispute?.fields)
+        assertEquals("Heat", found.item.title)
+        assertNull(vm.dispute.form)
+        assertTrue("only a title dispute moves copies", routes.requestsTo(LIBRARY_PATH).isEmpty())
+    }
+
+    @Test
+    fun aTitleDispute_readsTheWholeLibraryAgain() {
+        scanFound()
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, json(disputeJson(fields = "[\"TITLE\"]", proposed = """{"mediaItemFlyksID":"heat2","title":"Heat 2","mediaType":"movie"}""")))
+        routes.on(LIBRARY_PATH, json("""{"items":[],"page":1,"totalPages":0,"totalItems":0}"""))
+
+        vm.dispute.edit { it.copy(title = "Heat 2", year = "2026") }
+        vm.sendDispute().await()
+
+        assertEquals("""{"upc":"$UPC","title":"Heat 2","mediaType":"movie","year":2026}""", routes.bodyOf(DISPUTES_PATH))
+        routes.awaitRequests(LIBRARY_PATH, 1)
+        assertTrue("the full read, never the title's (a library view)", routes.requestsTo("$LIBRARY_PATH/heat").isEmpty())
+    }
+
+    @Test
+    fun changingTheReport_startsFromIt_andSendsItAgain() {
+        scanFound(yourDispute = disputeJson())
+        vm.startDispute().await()
+        assertEquals(MediaFormat.DVD, form.fields.format)
+        assertEquals(emptySet<MediaFormat>(), form.fields.alsoIncludes)
+        assertFalse(vm.dispute.canSend)
+
+        routes.on(DISPUTES_PATH, json(disputeJson()))
+        vm.dispute.edit { it.copy(regionCode = "B") }
+        vm.sendDispute().await()
+
+        assertEquals("""{"upc":"$UPC","format":"DVD","alsoIncludes":[],"regionCode":"B"}""", routes.bodyOf(DISPUTES_PATH))
+    }
+
+    @Test
+    fun aRefusedReport_staysOnTheForm_inTheAgreedWords() {
+        scanFound()
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, errorJson(422, "season_not_found", "A movie has no seasons"))
+
+        vm.dispute.edit { it.copy(discCount = "3") }
+        vm.sendDispute().await()
+
+        assertTrue(vm.phase is BarcodeScanPhase.Disputing)
+        assertEquals("A movie has no seasons. Clear the seasons, or change the type to TV Show.", vm.dispute.error)
+        assertEquals("3", form.fields.discCount)
+        assertFalse(vm.dispute.isSending)
+    }
+
+    @Test
+    fun aRefusedTag_reloadsTheTags() {
+        scanFound()
+        vm.startDispute().await()
+        routes.on(DISPUTES_PATH, errorJson(400, "invalid_edition_tag", "Unknown tag"))
+        routes.on(TAGS_PATH, json(TAGS_JSON))
+
+        vm.dispute.edit { it.copy(editionTags = setOf("STEELBOOK")) }
+        vm.sendDispute().await()
+
+        assertEquals("One of the edition tags isn’t one we know. Pick the tags again and resubmit.", vm.dispute.error)
+        routes.awaitRequests(TAGS_PATH, 2)
+    }
+
+    @Test
+    fun aFormThatChangesNothingTheServerKeeps_sendsNothing() {
+        scanFound()
+        vm.startDispute().await()
+
+        // The type is only a hint for a changed title.
+        vm.dispute.edit { it.copy(mediaType = SubmissionMediaType.TV) }
+        assertTrue(vm.dispute.canSend)
+        assertNull(vm.sendDispute())
+
+        assertEquals("Nothing has changed. Change the details that are wrong, then send your report.", vm.dispute.error)
+        assertTrue(routes.requestsTo(DISPUTES_PATH).isEmpty())
+    }
+
+    @Test
+    fun cancellingTheForm_goesBackToTheResult() {
+        scanFound()
+        vm.startDispute().await()
+        vm.dispute.edit { it.copy(discCount = "4") }
+
+        vm.cancelDispute()
+
+        assertEquals("Heat", (vm.phase as BarcodeScanPhase.Found).item.title)
+        assertNull(vm.dispute.form)
+        vm.startDispute().await()
+        assertEquals("the form opens afresh", "", form.fields.discCount)
     }
 
     private fun waitUntil(condition: () -> Boolean) {

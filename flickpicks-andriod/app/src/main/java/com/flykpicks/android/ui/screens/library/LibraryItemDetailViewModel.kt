@@ -14,12 +14,20 @@ import com.flykpicks.android.model.SeasonSummaryDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
+import com.flykpicks.android.model.summary
 import com.flykpicks.android.service.AssetService
+import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.LibraryState
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.ui.components.EditLibraryItemState
+import com.flykpicks.android.ui.components.ScannedCopyDetails
 import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.ui.navigation.NavRoutes
+import com.flykpicks.android.ui.screens.search.BarcodeDisputeEditor
+import com.flykpicks.android.ui.screens.search.caseFormatsText
+import com.flykpicks.android.ui.screens.search.disputedRelease
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -29,7 +37,12 @@ import java.time.Instant
 import javax.inject.Inject
 
 /** The copy open in the edit sheet, and what the sheet shows. */
-data class LibraryItemEdit(val itemId: String, val sheet: EditLibraryItemState)
+data class LibraryItemEdit(
+    val itemId: String,
+    val sheet: EditLibraryItemState,
+    /** The copy as the sheet opened on it. */
+    val copy: LibraryItemImpl? = null,
+)
 
 /**
  * One owned title: its copies, and for a series its seasons (iOS `LibraryItemDetailView` and
@@ -47,7 +60,16 @@ class LibraryItemDetailViewModel @Inject constructor(
     private val store: LibraryStore,
     private val assetService: AssetService,
     private val toastStore: ToastStore,
+    private val barcodeService: BarcodeService,
+    editions: EditionService,
+    private val tagStore: EditionTagStore,
 ) : ViewModel() {
+
+    /**
+     * The dispute form for a scanned copy's release (DEC-32, CLI-60), opened from its edit sheet,
+     * which it replaces. Open while its form isn't null.
+     */
+    val dispute = BarcodeDisputeEditor(viewModelScope, barcodeService, editions, tagStore)
 
     /** The catalog title id. Every copy of the title shares it. */
     val titleId: String = checkNotNull(savedStateHandle[NavRoutes.ARG_TITLE_ID]) { "Missing title id" }
@@ -175,7 +197,27 @@ class LibraryItemDetailViewModel @Inject constructor(
     ) {
         edit = LibraryItemEdit(
             itemId = copy.id,
-            sheet = EditLibraryItemState(title, posterUrl, copy.format, copy.condition, canRemove = canRemove),
+            sheet = EditLibraryItemState(title, posterUrl, copy.format, copy.condition, canRemove = canRemove, scanned = scannedDetails(copy)),
+            copy = copy,
+        )
+        // The edition's tags are named from EP-093's list, loaded once per run.
+        if (copy.isScanned && copy.releaseEdition?.editionTags.orEmpty().isNotEmpty() && tagStore.labels.isEmpty()) {
+            viewModelScope.launch {
+                tagStore.tags()
+                updateSheet(copy.id) { sheet -> sheet.copy(scanned = sheet.scanned?.copy(edition = copy.releaseEdition?.summary(tagStore.labels))) }
+            }
+        }
+    }
+
+    /** A scanned copy's read-only format and edition (DEC-33), or null for a copy added by hand. */
+    private fun scannedDetails(copy: LibraryItemImpl): ScannedCopyDetails? {
+        if (!copy.isScanned) return null
+        // UNKNOWN has no case in the app yet (CLI-57), so it's named from the server's token.
+        val main = MediaFormat.fromRaw(copy.formatRaw)?.displayName ?: NOT_SURE
+        return ScannedCopyDetails(
+            formats = caseFormatsText(main, copy.alsoIncludes),
+            edition = copy.releaseEdition?.summary(tagStore.labels),
+            openDispute = copy.openDispute,
         )
     }
 
@@ -191,8 +233,10 @@ class LibraryItemDetailViewModel @Inject constructor(
         val editing = edit ?: return@launch
         if (editing.sheet.isBusy || !editing.sheet.hasChanges) return@launch
         updateSheet(editing.itemId) { it.copy(isSaving = true, errorMessage = null) }
+        // A scanned copy's format can't change, so it goes back as the server gave it.
+        val formatRaw = editing.copy?.takeIf { editing.sheet.scanned != null }?.formatRaw ?: editing.sheet.format.raw
         try {
-            store.updateItem(editing.itemId, editing.sheet.format, editing.sheet.condition)
+            store.updateItem(editing.itemId, editing.sheet.format, editing.sheet.condition, formatRaw)
             closeSheet(editing.itemId)
         } catch (e: CancellationException) {
             throw e
@@ -215,6 +259,48 @@ class LibraryItemDetailViewModel @Inject constructor(
         } catch (e: Exception) {
             updateSheet(editing.itemId) { it.copy(isRemoving = false, errorMessage = e.userFacingMessage) }
         }
+    }
+
+    // MARK: Dispute
+
+    /**
+     * "Something wrong with these details?" or "Change Your Report" on a scanned copy's sheet:
+     * finds the copy's release and opens the dispute form on it in place of the sheet. A copy
+     * whose barcode can't be found says so on the sheet.
+     */
+    fun startDispute(): Job? {
+        val editing = edit ?: return null
+        val scanned = editing.sheet.scanned ?: return null
+        if (editing.sheet.isBusy) return null
+        // The library may have been read again since the sheet opened (a report filed since).
+        val copy = store.state.value.item(editing.itemId) ?: editing.copy ?: return null
+        updateSheet(editing.itemId) { it.copy(errorMessage = null, scanned = scanned.copy(isPreparingDispute = true)) }
+        return viewModelScope.launch {
+            try {
+                val release = barcodeService.disputedRelease(copy)
+                dispute.open(release, copy.openDispute)
+                closeSheet(editing.itemId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateSheet(editing.itemId) { it.copy(errorMessage = e.userFacingMessage) }
+            } finally {
+                updateSheet(editing.itemId) { it.copy(scanned = it.scanned?.copy(isPreparingDispute = false)) }
+            }
+        }
+    }
+
+    fun cancelDispute() = dispute.close()
+
+    /**
+     * "Send Report". Once filed: a thank-you toast, and the library read again in full, for the
+     * copy's `openDispute` and, after a title dispute, the copies the server moved. The full read,
+     * not this title's: that one counts as a view of the title (DEC-19). A title left with no
+     * copy closes its screens.
+     */
+    fun sendDispute(): Job? = dispute.send {
+        toastStore.show(REPORT_FILED)
+        viewModelScope.launch { store.load() }
     }
 
     // A request can outlive the sheet it started from, so its result only touches that sheet.
@@ -298,5 +384,11 @@ class LibraryItemDetailViewModel @Inject constructor(
     private companion object {
         /** When the read finds no copy left, as after a removal on another device. */
         const val NO_LONGER_OWNED = "No longer in your library"
+
+        /** A dispute filed from the library (agreed with iOS, CLI-31). */
+        const val REPORT_FILED = "Thanks. We’ll review your report."
+
+        /** A scanned copy's `UNKNOWN` format. */
+        const val NOT_SURE = "Not sure"
     }
 }

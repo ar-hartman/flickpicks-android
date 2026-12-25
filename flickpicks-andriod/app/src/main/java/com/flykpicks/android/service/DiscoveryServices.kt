@@ -1,6 +1,7 @@
 package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.endpoints.BarcodeDisputeRequest
 import com.flykpicks.android.api.endpoints.BarcodeSubmission
 import com.flykpicks.android.api.endpoints.EditionApi
 import com.flykpicks.android.api.endpoints.EditionTagDTO
@@ -9,11 +10,14 @@ import com.flykpicks.android.api.endpoints.GenreApi
 import com.flykpicks.android.api.endpoints.MediaApi
 import com.flykpicks.android.api.endpoints.RecommendationsApi
 import com.flykpicks.android.api.endpoints.SearchApi
+import com.flykpicks.android.api.endpoints.TitleReleaseDTO
 import com.flykpicks.android.api.UserFacingError
 import com.flykpicks.android.image.DiscPhoto
+import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
+import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.toMediaItemImpl
 import com.flykpicks.android.util.GenreTranslator
 import okhttp3.MediaType.Companion.toMediaType
@@ -128,8 +132,66 @@ sealed class BarcodeServiceError(detail: String) : Exception(detail), UserFacing
     }
 }
 
-/** What a barcode resolves to: the catalog title, and the release's edition (DEC-45). */
-data class ScannedRelease(val item: MediaItemImpl, val edition: EditionDTO?)
+/**
+ * Why a dispute (EP-029d) wasn't filed, in the words agreed with iOS (CLI-31, CLI-60). The
+ * edition fields' codes are [BarcodeServiceError.InvalidEdition], a title that matched nothing
+ * [BarcodeServiceError.NoTMDBMatch] and a provider outage [BarcodeServiceError.UpstreamUnavailable],
+ * as on the disc form.
+ */
+sealed class BarcodeDisputeError(detail: String) : Exception(detail), UserFacingError {
+    /** 422 `no_change`: nothing in the report differs from the release. */
+    data object NoChange : BarcodeDisputeError("no_change") {
+        override val userMessage get() = "Nothing has changed. Change the details that are wrong, then send your report."
+    }
+
+    /** 400 `invalid_region_code`. */
+    data object InvalidRegion : BarcodeDisputeError("invalid_region_code") {
+        override val userMessage get() = "The region can be up to 16 characters."
+    }
+
+    /** 400 `invalid_seasons`. */
+    data object InvalidSeasons : BarcodeDisputeError("invalid_seasons") {
+        override val userMessage get() = "Seasons are numbers from 0 to 200."
+    }
+
+    /** 422 `season_not_found`: seasons on a movie. */
+    data object SeasonsOnAMovie : BarcodeDisputeError("season_not_found") {
+        override val userMessage get() = "A movie has no seasons. Clear the seasons, or change the type to TV Show."
+    }
+
+    /** 400 `invalid_format`. */
+    data object InvalidFormat : BarcodeDisputeError("invalid_format") {
+        override val userMessage get() = "Pick the disc’s format again."
+    }
+
+    /** 400 `invalid_barcode`. */
+    data object InvalidBarcode : BarcodeDisputeError("invalid_barcode") {
+        override val userMessage get() = "This barcode couldn’t be read. Scan it again."
+    }
+
+    /** 404: the barcode has no release any more. */
+    data object NotOnFile : BarcodeDisputeError("not_found") {
+        override val userMessage get() = "This barcode isn’t in our catalog any more. Scan it again to tell us about the disc."
+    }
+
+    /** A library copy whose barcode the app couldn't find, so there's nothing to dispute from there. */
+    data object BarcodeUnknown : BarcodeDisputeError("barcode_unknown") {
+        override val userMessage get() = "We couldn’t find this disc’s barcode. Scan the disc to report a problem."
+    }
+}
+
+/**
+ * What a barcode resolves to: the catalog title, and the release's formats and edition
+ * (DEC-45), with the user's own open dispute of it (LIB-09).
+ */
+data class ScannedRelease(
+    val item: MediaItemImpl,
+    val edition: EditionDTO?,
+    /** Null when the release's format is `UNKNOWN` (or one this build doesn't know). */
+    val format: MediaFormat? = null,
+    val alsoIncludes: List<MediaFormat> = emptyList(),
+    val yourDispute: BarcodeDisputeDTO? = null,
+)
 
 /** The case's photos for a submission (DEC-45). [discs] is needed for more than one disc. */
 data class SubmissionPhotos(val front: DiscPhoto?, val back: DiscPhoto?, val discs: DiscPhoto? = null) {
@@ -162,7 +224,15 @@ class BarcodeService @Inject constructor(
     suspend fun lookupBarcode(upc: String): ScannedRelease? =
         try {
             val answer = api.barcode(upc)
-            answer.item?.let { ScannedRelease(it.toMediaItemImpl(genres), answer.edition) }
+            answer.item?.let {
+                ScannedRelease(
+                    item = it.toMediaItemImpl(genres),
+                    edition = answer.edition,
+                    format = MediaFormat.fromRaw(answer.format),
+                    alsoIncludes = answer.alsoIncludes.mapNotNull(MediaFormat::fromRaw),
+                    yourDispute = answer.yourDispute,
+                )
+            }
         } catch (e: ApiError.Http) {
             if (e.status == 404) null else throw e
         }
@@ -190,6 +260,37 @@ class BarcodeService @Inject constructor(
                 else -> null
             }
         }) { api.submitTitle(submission, photos.parts()).item.toMediaItemImpl(genres) }
+
+    /**
+     * Files the user's dispute of a barcode's release (EP-029d), or replaces their open one.
+     * Answers the report as the server stored it.
+     */
+    suspend fun fileDispute(request: BarcodeDisputeRequest): BarcodeDisputeDTO =
+        mapHttpErrors({
+            when (it.status) {
+                404 -> BarcodeDisputeError.NotOnFile
+                422 -> when (it.serverCode) {
+                    "no_change" -> BarcodeDisputeError.NoChange
+                    "season_not_found" -> BarcodeDisputeError.SeasonsOnAMovie
+                    "no_match" -> BarcodeServiceError.NoTMDBMatch
+                    else -> null
+                }
+                502 -> BarcodeServiceError.UpstreamUnavailable
+                400 -> when (val code = it.serverCode) {
+                    "invalid_region_code" -> BarcodeDisputeError.InvalidRegion
+                    "invalid_seasons" -> BarcodeDisputeError.InvalidSeasons
+                    "invalid_format" -> BarcodeDisputeError.InvalidFormat
+                    "invalid_barcode" -> BarcodeDisputeError.InvalidBarcode
+                    "invalid_edition_name", "invalid_studio_label", "invalid_edition_tag", "invalid_disc_count" ->
+                        BarcodeServiceError.InvalidEdition(code)
+                    else -> null
+                }
+                else -> null
+            }
+        }) { api.disputeBarcode(request) }
+
+    /** Every release on file for a title (EP-030b). Not a view: the server counts nothing for it. */
+    suspend fun releases(flyksId: String): List<TitleReleaseDTO> = api.releases(flyksId)
 }
 
 /** What the edition form offers: the tags (EP-093) and studio label suggestions (EP-092). */

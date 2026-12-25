@@ -50,9 +50,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.ui.theme.FlykColors
@@ -77,10 +79,27 @@ data class EditLibraryItemState(
     val isSaving: Boolean = false,
     val isRemoving: Boolean = false,
     val errorMessage: String? = null,
+    /**
+     * A copy added by scanning its barcode (DEC-33): its format and edition are its release's,
+     * shown read-only with a link to dispute them, and only its condition can change here.
+     */
+    val scanned: ScannedCopyDetails? = null,
 ) {
     val hasChanges: Boolean get() = format != currentFormat || condition != currentCondition
-    val isBusy: Boolean get() = isSaving || isRemoving
+    val isBusy: Boolean get() = isSaving || isRemoving || scanned?.isPreparingDispute == true
 }
+
+/** What a scanned copy's edit sheet shows in place of the format picker (CLI-60). */
+data class ScannedCopyDetails(
+    /** The case's formats, e.g. "4K UHD + Blu-Ray". */
+    val formats: String,
+    /** The release's edition as one line; null when it says nothing. */
+    val edition: String?,
+    /** The user's open report of the release, shown as under review. */
+    val openDispute: BarcodeDisputeDTO?,
+    /** The dispute link is reading the copy's release. */
+    val isPreparingDispute: Boolean = false,
+)
 
 private val SheetCardShape = RoundedCornerShape(14.dp)
 
@@ -97,9 +116,10 @@ fun EditLibraryItemSheet(
     onSave: () -> Unit,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
+    onDispute: () -> Unit = {},
 ) {
     GroupedSheet(isBusy = state.isBusy, onDismiss = onCancel) {
-        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove)
+        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove, onDispute)
     }
 }
 
@@ -129,8 +149,10 @@ private fun EditLibraryItemContent(
     onSave: () -> Unit,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
+    onDispute: () -> Unit = {},
 ) {
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
+    val scanned = state.scanned
 
     Column(
         Modifier
@@ -141,19 +163,33 @@ private fun EditLibraryItemContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SheetTopBar("Edit Details", onCancel, enabled = !state.isBusy)
-        SheetTitleCard(state.title, state.posterUrl, subtitle = "Update format or condition")
+        SheetTitleCard(state.title, state.posterUrl, subtitle = if (scanned != null) "Update condition" else "Update format or condition")
 
         Column(
             Modifier.fillMaxWidth().sheetCard().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, onFormatChange, enabled = !state.isSaving)
+            if (scanned != null) {
+                // DEC-33: the release's, changed only by a dispute (EP-041 refuses another format).
+                ReadOnlyRow("Format", scanned.formats)
+                scanned.edition?.let {
+                    HorizontalDivider(color = FlykColors.GroupedSeparator.copy(alpha = 0.1f))
+                    ReadOnlyRow("Edition", it)
+                }
+                Text("From this disc’s barcode.", style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
+            } else {
+                PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, onFormatChange, enabled = !state.isSaving)
+            }
             HorizontalDivider(color = FlykColors.GroupedSeparator.copy(alpha = 0.1f))
             // The grades, then "Not sure" (DEC-44): a copy the server reads as UNKNOWN opens on it and is sent back as it.
             PickerRow(
                 "Condition", state.condition, ItemCondition.entries, { it.displayName }, onConditionChange,
                 enabled = !state.isSaving, dividerBefore = ItemCondition.UNKNOWN,
             )
+        }
+
+        if (scanned != null) {
+            DisputeSection(scanned.openDispute, scanned.isPreparingDispute, onDispute, Modifier.fillMaxWidth())
         }
 
         state.errorMessage?.let { SheetErrorCard(it) }
@@ -311,6 +347,21 @@ internal fun SheetErrorCard(message: String) {
     ) {
         Icon(Icons.Filled.Warning, contentDescription = null, tint = FlykColors.DangerRed, modifier = Modifier.size(18.dp))
         Text(message, style = FlykType.Footnote, color = FlykColors.DangerRed)
+    }
+}
+
+/** A label and a value that can't be changed here. */
+@Composable
+private fun ReadOnlyRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+        Text(
+            value,
+            modifier = Modifier.weight(1f),
+            style = FlykType.Subheadline.copy(fontWeight = FontWeight.Medium),
+            color = FlykColors.Ink.copy(alpha = 0.7f),
+            textAlign = TextAlign.End,
+        )
     }
 }
 

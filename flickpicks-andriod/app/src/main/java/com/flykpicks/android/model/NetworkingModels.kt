@@ -46,6 +46,51 @@ data class InventoryCopyDTO(
     val releaseEdition: EditionDTO?,
     val units: List<InventoryUnitDTO>,
     val quantity: Int,
+    /** The case's other formats, in tier order (LIB-11); empty for a single disc. */
+    val alsoIncludes: List<String> = emptyList(),
+    /**
+     * `SCAN` when the copy was added with a scanned barcode, else `MANUAL` (LIB-10, DEC-33). A
+     * scanned copy's format and edition are its release's: EP-041 refuses a different format
+     * (`400 scanned_copy_locked`), and a wrong one is disputed (EP-029d).
+     */
+    val addedVia: String? = null,
+    /** The caller's own open dispute of this copy's release (LIB-09), shown as under review. */
+    val openDispute: BarcodeDisputeDTO? = null,
+)
+
+/**
+ * The caller's open dispute of a barcode (`BarcodeDisputeDTO`): EP-029d's answer, the scan's
+ * `yourDispute` and a library copy's `openDispute`. Only its filer ever sees it.
+ */
+@JsonClass(generateAdapter = true)
+data class BarcodeDisputeDTO(
+    val reviewId: String,
+    /** The GTIN-14 form, which EP-029a and EP-029d both accept. */
+    val upc: String,
+    /** `OPEN` while it waits. A decided dispute isn't sent. */
+    val status: String,
+    /** `ReleaseField` names: what the dispute changes. */
+    val fields: List<String> = emptyList(),
+    val proposed: ReleaseValuesDTO? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+/** What a dispute says its [BarcodeDisputeDTO.fields] are; the other fields are null. */
+@JsonClass(generateAdapter = true)
+data class ReleaseValuesDTO(
+    val mediaItemFlyksID: String? = null,
+    val title: String? = null,
+    val mediaType: String? = null,
+    val format: String? = null,
+    val alsoIncludes: List<String>? = null,
+    val editionName: String? = null,
+    val editionTags: List<String>? = null,
+    val studioLabel: String? = null,
+    val regionCode: String? = null,
+    val discCount: Int? = null,
+    val seasons: List<Int>? = null,
+    val outOfPrint: Boolean? = null,
 )
 
 /**

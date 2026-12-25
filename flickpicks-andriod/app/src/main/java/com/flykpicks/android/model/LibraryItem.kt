@@ -31,6 +31,26 @@ data class LibraryItemImpl(
     val appraisalSource: String,
     val dateAdded: String?,
     val overview: String,
+    /**
+     * Added by scanning its barcode (`addedVia` `SCAN`, DEC-33): its format and edition are its
+     * release's, so EP-041 refuses a different format (`scanned_copy_locked`). The edit sheet
+     * shows the format read-only, with a link to dispute it (CLI-60).
+     */
+    val isScanned: Boolean = false,
+    /** The release the copy is linked to: its scanned barcode's, or one picked from the title's list. */
+    val mediaReleaseId: String? = null,
+    /** The user's own open dispute of the copy's release, shown as under review (LIB-09). */
+    val openDispute: BarcodeDisputeDTO? = null,
+    /**
+     * [format] as the server sent it. They differ for `UNKNOWN`, which the app has no case for
+     * yet (CLI-57) and shows as [format]'s fallback. A scanned copy's format can't change, so
+     * an edit sends this back as it came.
+     */
+    val formatRaw: String = format.raw,
+    /** The case's other formats, in tier order (LIB-11). */
+    val alsoIncludes: List<MediaFormat> = emptyList(),
+    /** The release's edition; on a scanned copy it is the copy's (LIB-10). */
+    val releaseEdition: EditionDTO? = null,
 ) {
     /** Always true for movies, whose units carry no seasons. */
     fun ownsSeason(seasonNumber: Int): Boolean = ownedSeasons == null || seasonNumber in ownedSeasons
@@ -42,6 +62,9 @@ data class LibraryItemImpl(
         const val UNAPPRAISED_SOURCE = "DEFAULT"
     }
 }
+
+/** `CopyAddedVia` for a copy added with a scanned barcode (LIB-10). */
+private const val ADDED_VIA_SCAN = "SCAN"
 
 /** Flattens title → copies → units into one item per physical unit (blueprint Appendix A). */
 fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemImpl> =
@@ -68,6 +91,12 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
                 appraisalSource = copy.appraisalSource,
                 dateAdded = unit.dateAdded,
                 overview = overview.orEmpty(),
+                isScanned = copy.addedVia == ADDED_VIA_SCAN,
+                mediaReleaseId = copy.mediaReleaseId,
+                openDispute = copy.openDispute,
+                formatRaw = copy.format,
+                alsoIncludes = copy.alsoIncludes.mapNotNull(MediaFormat::fromRaw),
+                releaseEdition = copy.releaseEdition,
             )
         }
     }
