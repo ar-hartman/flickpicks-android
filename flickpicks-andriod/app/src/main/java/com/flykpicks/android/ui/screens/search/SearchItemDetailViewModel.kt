@@ -7,17 +7,25 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flykpicks.android.api.ApiError
+import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.di.ApplicationScope
+import com.flykpicks.android.image.BackPhotoBarcodeReader
+import com.flykpicks.android.image.DiscPhotoEncoder
+import com.flykpicks.android.model.BarcodeScan
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
 import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.service.AssetService
+import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.LibraryAddError
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.LibraryState
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.store.RecommendationsStore
 import com.flykpicks.android.store.SearchStore
 import com.flykpicks.android.ui.components.AddToLibraryState
+import com.flykpicks.android.ui.components.ReleaseList
 import com.flykpicks.android.ui.navigation.NavRoutes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -37,15 +45,23 @@ import javax.inject.Inject
  * title itself is the one that row shows, found in [SearchStore] or [RecommendationsStore]; after
  * process death those are empty, and it comes from the server instead.
  *
+ * A title opened from a scan carries the scan ([scan]), and its add sends the barcode (DEC-26,
+ * CLI-62). Any other add first lists the title's releases (EP-030b) for the user to match their
+ * case to, as iOS CLI-33 does.
+ *
  * Actions return their [Job] so tests can wait for them; the UI ignores it.
  */
 @HiltViewModel
 class SearchItemDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    searchStore: SearchStore,
+    private val searchStore: SearchStore,
     recommendationsStore: RecommendationsStore,
     private val libraryStore: LibraryStore,
     private val assetService: AssetService,
+    private val barcodeService: BarcodeService,
+    private val tagStore: EditionTagStore,
+    photoEncoder: DiscPhotoEncoder,
+    backPhotoReader: BackPhotoBarcodeReader,
     @ApplicationScope appScope: CoroutineScope,
 ) : ViewModel() {
 
@@ -71,6 +87,29 @@ class SearchItemDetailViewModel @Inject constructor(
 
     var addSheet by mutableStateOf<AddToLibraryState?>(null)
         private set
+
+    /**
+     * The barcode the title was scanned from, which its add sends (CLI-62). Null for any other
+     * open, and after process death (the add then lists the title's releases).
+     */
+    var scan by mutableStateOf(if (source == FlykSource.SEARCH_BARCODE) searchStore.scan(flyksId) else null)
+        private set
+
+    /** The case's front and back, for a scan's add that names its release's format (DEC-45 (7)). */
+    val photos = CasePhotos(viewModelScope, photoEncoder, backPhotoReader) { addSheet?.scan?.upc }
+
+    /** Edition tag names → labels, for the releases' edition lines (EP-093). */
+    var tagLabels by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /**
+     * A scan's add found its barcode gone (`422 barcode_not_on_file`): the screen opens the disc
+     * form for it, over this title, then calls [discFormOpened].
+     */
+    var discFormFor by mutableStateOf<String?>(null)
+        private set
+
+    private var releasesJob: Job? = null
 
     /** For "In Your Library" while [ownedCopies] isn't known. */
     val library: StateFlow<LibraryState> = libraryStore.state
@@ -133,15 +172,64 @@ class SearchItemDetailViewModel @Inject constructor(
 
     // MARK: Add sheet
 
-    fun openAddSheet() {
-        val item = item ?: return
-        addSheet = AddToLibraryState(isTV = item.mediaType == MediaType.TV)
+    /**
+     * "Add To Inventory". A scan's add opens on its release's details. A title add opens on the
+     * title's releases, read now (not when the screen opened), and skips them when there are none.
+     */
+    fun openAddSheet(): Job? {
+        val item = item ?: return null
+        val isTV = item.mediaType == MediaType.TV
+        val scan = scan
+        photos.clear()
+        loadTagLabels()
+        return if (scan != null) {
+            addSheet = AddToLibraryState(isTV, scan = scan)
+            null
+        } else {
+            addSheet = AddToLibraryState(isTV, releases = ReleaseList.Loading)
+            loadReleases()
+        }
     }
 
     /** Not while saving: the sheet stays until the requests have answered. */
     fun cancelAddSheet() {
-        if (addSheet?.isSaving != true) addSheet = null
+        if (addSheet?.isSaving == true) return
+        closeAddSheet()
     }
+
+    /** "Try Again" on the release list. */
+    fun retryReleases(): Job? {
+        val sheet = addSheet ?: return null
+        if (sheet.releases != ReleaseList.Failed || sheet.isSaving) return null
+        addSheet = sheet.copy(releases = ReleaseList.Loading)
+        return loadReleases()
+    }
+
+    /**
+     * The disc form opened over this title after a scan's add found its barcode gone. Once it
+     * names this title, [addScanned] opens the add again; another title opens on its own screen.
+     */
+    fun discFormOpened() {
+        discFormFor = null
+    }
+
+    /**
+     * The scan sheet over this title settled on it again (the disc form's "That's It", or a new
+     * scan of it): its add opens with [scan], the barcode as it's now on file.
+     */
+    fun addScanned(scan: BarcodeScan): Job? {
+        this.scan = scan
+        return openAddSheet()
+    }
+
+    fun attachPhoto(kind: DiscPhotoKind, photoUri: String): Job? {
+        if (addSheet?.namesReleaseFormat != true) return null
+        return photos.attach(kind, photoUri)
+    }
+
+    fun removePhoto(kind: DiscPhotoKind) = photos.remove(kind)
+
+    fun photoUnavailable(message: String) = photos.unavailable(message)
 
     fun editAddSheet(change: (AddToLibraryState) -> AddToLibraryState) {
         val sheet = addSheet ?: return
@@ -157,35 +245,113 @@ class SearchItemDetailViewModel @Inject constructor(
     fun saveToLibrary(): Job = viewModelScope.launch {
         val item = item ?: return@launch
         val sheet = addSheet ?: return@launch
-        if (sheet.isSaving || !sheet.canSave) return@launch
+        val requests = sheet.requests() ?: return@launch
+        val fillIn = if (sheet.namesReleaseFormat) photos.fillIn ?: return@launch else null
+        if (sheet.isSaving) return@launch
         addSheet = sheet.copy(isSaving = true, errorMessage = null, retryAt = null)
         val added = mutableListOf<Int>()
-        for (request in sheet.requests()) {
+        for (request in requests) {
             try {
                 libraryStore.addFromSearchItem(
                     item,
                     request.format,
                     request.condition,
                     ownedSeasons = request.seasons,
-                    selectAllSeasons = request.seasons == null,
-                    // The sheet always asks "Anything else in the case?", so No goes as [] (iOS CLI-32).
+                    // Only a whole series: "all seasons" of a movie is 400 invalid_seasons (CLI-74).
+                    selectAllSeasons = request.selectAllSeasons,
+                    // [] for No (iOS CLI-32); left out when the copy takes its release's formats.
                     alsoIncludes = request.alsoIncludes,
+                    upc = request.upc,
+                    mediaReleaseId = request.mediaReleaseId,
+                    photos = fillIn,
                 )
                 request.seasons?.let(added::addAll)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val message = if (added.isEmpty()) e.userFacingMessage else "Added ${seasonList(added)}. ${e.userFacingMessage}"
-                addSheet = addSheet?.copy(
-                    isSaving = false,
-                    selectedSeasons = sheet.selectedSeasons - added.toSet(),
-                    errorMessage = message,
-                    retryAt = (e as? ApiError.RateLimited)?.nextAllowedAt,
-                )
+                failed(sheet, e, added)
                 return@launch
             }
         }
+        closeAddSheet()
+    }
+
+    /** What an add's refusal does to the sheet. Seasons added before it drop out of the selection. */
+    private fun failed(sheet: AddToLibraryState, e: Exception, added: List<Int>) {
+        val current = addSheet ?: return
+        when (e) {
+            LibraryAddError.BarcodeNotOnFile -> {
+                // The release is gone: the disc form opens for the barcode (agreed with iOS CLI-33).
+                closeAddSheet()
+                discFormFor = sheet.scan?.upc
+                return
+            }
+            LibraryAddError.ReleaseNotForTitle -> {
+                // The pick moved to another title: the list again, as it is now. A forced "Change".
+                addSheet = current.changingRelease().copy(releases = ReleaseList.Loading, releaseNotice = e.userFacingMessage)
+                loadReleases()
+                return
+            }
+            else -> Unit
+        }
+        val message = if (added.isEmpty()) e.userFacingMessage else "Added ${seasonList(added)}. ${e.userFacingMessage}"
+        var next = current.copy(
+            isSaving = false,
+            selectedSeasons = sheet.selectedSeasons - added.toSet(),
+            errorMessage = message,
+            retryAt = (e as? ApiError.RateLimited)?.nextAllowedAt,
+        )
+        val scan = sheet.scan
+        if (e == LibraryAddError.FormatNeedsPhotos && scan != null && sheet.releaseFormat != null) {
+            // The scanned release had no format after all: this add names it, with photos.
+            next = next.copy(releaseFormatOpen = true, format = scan.format, case = CaseAnswer.of(scan.alsoIncludes))
+        }
+        addSheet = next
+    }
+
+    private fun closeAddSheet() {
+        releasesJob?.cancel()
+        releasesJob = null
         addSheet = null
+        photos.clear()
+    }
+
+    /**
+     * Reads the title's releases into the open sheet. None (or a 404) skips the step; after a
+     * pick that moved, that says the user now chooses the format. A failure offers "Try Again".
+     */
+    private fun loadReleases(): Job {
+        releasesJob?.cancel()
+        return viewModelScope.launch {
+            val read = try {
+                Result.success(barcodeService.titleReleases(flyksId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            val sheet = addSheet ?: return@launch
+            if (sheet.releases != ReleaseList.Loading) return@launch
+            addSheet = read.fold(
+                onSuccess = { releases ->
+                    if (releases.isEmpty()) {
+                        sheet.copy(releases = null, choice = null, releaseNotice = sheet.releaseNotice?.let { AddToLibraryState.RELEASE_GONE_NOTICE })
+                    } else {
+                        sheet.copy(releases = ReleaseList.Loaded(releases))
+                    }
+                },
+                onFailure = { sheet.copy(releases = ReleaseList.Failed) },
+            )
+        }.also { releasesJob = it }
+    }
+
+    /** The tags' labels, once per run; without them a tag reads as its humanized name. */
+    private fun loadTagLabels() {
+        if (tagLabels.isNotEmpty()) return
+        viewModelScope.launch {
+            tagStore.tags()
+            tagLabels = tagStore.labels
+        }
     }
 
     private suspend fun fetchItem(): Result<MediaItemImpl> =

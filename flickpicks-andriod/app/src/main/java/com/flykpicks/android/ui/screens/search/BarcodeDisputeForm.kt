@@ -176,8 +176,9 @@ data class BarcodeDisputeForm(
             var start = DisputeFields(
                 title = release.title.orEmpty(),
                 mediaType = release.mediaType,
-                format = release.format,
-                alsoIncludes = release.alsoIncludes,
+                // "Not sure" is never proposed: it starts as "Choose", as on iOS (CLI-57).
+                format = release.format?.takeIf { it.isKnown },
+                alsoIncludes = release.alsoIncludes.filterTo(LinkedHashSet()) { it.isKnown },
                 editionName = edition?.editionName.orEmpty(),
                 editionTags = edition?.editionTags.orEmpty().toCollection(LinkedHashSet()),
                 studioLabel = edition?.studioLabel.orEmpty(),
@@ -195,7 +196,7 @@ data class BarcodeDisputeForm(
                             mediaType = SubmissionMediaType.entries.firstOrNull { it.raw == proposed.mediaType } ?: start.mediaType,
                         )
                         "FORMAT" -> start.copy(
-                            format = MediaFormat.fromRaw(proposed.format) ?: start.format,
+                            format = MediaFormat.fromRaw(proposed.format)?.takeIf { it.isKnown } ?: start.format,
                             alsoIncludes = proposed.alsoIncludes?.mapNotNullTo(LinkedHashSet(), MediaFormat::fromRaw) ?: start.alsoIncludes,
                         )
                         "EDITION_NAME" -> start.copy(editionName = proposed.editionName.orEmpty())
@@ -241,8 +242,9 @@ fun parseSeasons(text: String): List<Int>? {
 fun caseFormatsText(main: String, alsoIncludes: Collection<MediaFormat>): String =
     (listOf(main) + inTierOrder(alsoIncludes).map { it.displayName }).joinToString(" + ")
 
-/** 4K, Blu-ray, DVD, VHS, digital: the server's tier order. */
-fun inTierOrder(formats: Collection<MediaFormat>): List<MediaFormat> = formats.sortedBy { TIER_ORDER.indexOf(it) }
+/** 4K, Blu-ray, DVD, VHS, digital: the server's tier order. "Not sure", in no case's list, sorts last. */
+fun inTierOrder(formats: Collection<MediaFormat>): List<MediaFormat> =
+    formats.sortedBy { TIER_ORDER.indexOf(it).takeIf { tier -> tier >= 0 } ?: TIER_ORDER.size }
 
 private val TIER_ORDER = listOf(MediaFormat.UHD_4K, MediaFormat.BLURAY, MediaFormat.DVD, MediaFormat.VHS, MediaFormat.DIGITAL)
 

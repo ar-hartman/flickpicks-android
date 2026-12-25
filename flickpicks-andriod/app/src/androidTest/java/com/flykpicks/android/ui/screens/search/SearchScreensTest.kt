@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,8 +24,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import com.flykpicks.android.model.BarcodeScan
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
+import com.flykpicks.android.model.TitleRelease
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
@@ -31,8 +35,11 @@ import com.flykpicks.android.store.RecommendationSection
 import com.flykpicks.android.store.RecommendationSectionState
 import com.flykpicks.android.store.RecommendationsState
 import com.flykpicks.android.store.SearchResults
+import com.flykpicks.android.ui.components.AddSheetActions
 import com.flykpicks.android.ui.components.AddToLibraryContent
 import com.flykpicks.android.ui.components.AddToLibraryState
+import com.flykpicks.android.ui.components.ReleaseChoice
+import com.flykpicks.android.ui.components.ReleaseList
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -314,12 +321,12 @@ class SearchScreensTest {
 
     private var sheet by mutableStateOf(AddToLibraryState(isTV = true))
 
-    private fun showSheet(onSave: () -> Unit = {}) {
+    private fun showSheet(onRetry: () -> Unit = {}, onSave: () -> Unit = {}) {
         compose.setContent {
             FlykPicksTheme {
                 AddToLibraryContent(
-                    title = "Twin Peaks", posterUrl = null, state = sheet, seasons = seasons,
-                    seasonsLoading = false, onEdit = { sheet = it(sheet) }, onSave = onSave, onCancel = {},
+                    title = "Twin Peaks", posterUrl = null, state = sheet, seasons = seasons, seasonsLoading = false,
+                    actions = AddSheetActions(onEdit = { sheet = it(sheet) }, onRetryReleases = onRetry, onSave = onSave),
                 )
             }
         }
@@ -330,8 +337,11 @@ class SearchScreensTest {
         var saves = 0
         showSheet { saves++ }
 
+        // Nothing preselected (DEC-09): Save waits for a format.
         compose.onNodeWithText("Format").assertIsDisplayed()
-        compose.onNodeWithText("Blu-Ray").performClick()
+        compose.onNodeWithText("Choose a format, or Not sure, to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNodeWithText("Choose").performClick()
         compose.onNodeWithText("4K UHD").performClick()
         compose.onNodeWithText("Save").assertIsEnabled().performClick()
 
@@ -354,7 +364,8 @@ class SearchScreensTest {
         compose.onNodeWithText("Confirm 1 Season →").performClick()
 
         compose.onNodeWithText("1 Season Selected").assertIsDisplayed()
-        compose.onNodeWithText("Blu-Ray").performClick()
+        compose.onNodeWithText("Choose each season’s format, or Not sure, to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Choose").performClick()
         compose.onNodeWithText("DVD").performClick()
         compose.onNodeWithText("Save").assertIsEnabled()
 
@@ -367,6 +378,7 @@ class SearchScreensTest {
     /** CLI-58: the condition starts on "Not sure", and the menu offers every grade with "Not sure" last. */
     @Test
     fun theCondition_startsOnNotSure_andEveryGradeCanBePicked() {
+        sheet = AddToLibraryState(isTV = true, format = MediaFormat.DVD)
         showSheet()
 
         compose.onNodeWithText("Not sure").assertIsDisplayed().performClick()
@@ -378,5 +390,74 @@ class SearchScreensTest {
         compose.onNodeWithText("Not sure").performClick()
         assertEquals(ItemCondition.UNKNOWN, sheet.condition)
         compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    // MARK: A title add's releases (CLI-62, as iOS CLI-33)
+
+    private val boxSet = TitleRelease("r1", "012345678905", MediaFormat.UHD_4K, listOf(MediaFormat.BLURAY), null, listOf(1, 2, 3))
+
+    @Test
+    fun aTitleAdd_startsOnItsReleases_andAPickShowsItsFormatAndSeasonsReadOnly() {
+        sheet = AddToLibraryState(isTV = true, releases = ReleaseList.Loaded(listOf(boxSet)))
+        showSheet()
+
+        compose.onNodeWithText("Which release do you have?").assertIsDisplayed()
+        compose.onNodeWithText("Match the barcode on your case.").assertIsDisplayed()
+        compose.onNodeWithText("None of these").assertIsDisplayed()
+        compose.onNodeWithText("Save").assertDoesNotExist()
+        compose.onNodeWithText("Barcode 012345678905").performClick()
+
+        assertEquals(ReleaseChoice.Picked(boxSet), sheet.choice)
+        compose.onNodeWithText("RELEASE").assertIsDisplayed()
+        // The release card, then the read-only rows under it.
+        compose.onAllNodesWithText("4K UHD + Blu-Ray").assertCountEquals(2)
+        compose.onAllNodesWithText("Seasons 1–3").assertCountEquals(2)
+        compose.onAllNodesWithText("From the release you chose.").assertCountEquals(2)
+        compose.onNodeWithText("Anything else in the case?").assertDoesNotExist()
+        compose.onNodeWithText("Save").performScrollTo().assertIsEnabled()
+
+        compose.onNodeWithText("Change").performClick()
+        compose.onNodeWithText("Which release do you have?").assertIsDisplayed()
+    }
+
+    @Test
+    fun noneOfThese_choosesTheFormat_asATitleAddDoes() {
+        sheet = AddToLibraryState(isTV = false, releases = ReleaseList.Loaded(listOf(boxSet)))
+        showSheet()
+
+        compose.onNodeWithText("None of these").performClick()
+
+        compose.onNodeWithText("RELEASE").assertIsDisplayed()
+        compose.onNodeWithText("None of these").assertIsDisplayed()
+        compose.onNodeWithText("Choose").assertIsDisplayed()
+        compose.onNodeWithText("Save").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun whileTheReleasesLoad_noneOfTheseWaits_andAFailedReadOffersTryAgain() {
+        var retries = 0
+        sheet = AddToLibraryState(isTV = false, releases = ReleaseList.Loading)
+        showSheet(onRetry = { retries++ })
+
+        compose.onNodeWithText("Looking for releases of this title…").assertIsDisplayed()
+        compose.onNodeWithText("None of these").assertDoesNotExist()
+
+        compose.runOnIdle { sheet = sheet.copy(releases = ReleaseList.Failed) }
+        compose.onNodeWithText("Couldn’t load this title’s releases.").assertIsDisplayed()
+        compose.onNodeWithText("None of these").assertIsDisplayed()
+        compose.onNodeWithText("Try Again").performClick()
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun aScansAdd_showsTheBarcode_andTheReleasesFormatReadOnly() {
+        sheet = AddToLibraryState(isTV = false, scan = BarcodeScan("012569593466", MediaFormat.BLURAY, listOf(MediaFormat.DIGITAL)))
+        showSheet()
+
+        compose.onNodeWithText("Barcode 012569593466").assertIsDisplayed()
+        compose.onNodeWithText("Blu-Ray + Digital").assertIsDisplayed()
+        compose.onNodeWithText("From this disc’s barcode.").assertIsDisplayed()
+        compose.onNodeWithText("RELEASE").assertDoesNotExist()
+        compose.onNodeWithText("Save").performScrollTo().assertIsEnabled()
     }
 }

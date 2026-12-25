@@ -17,6 +17,7 @@ import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.SeasonSummaryDTO
+import com.flykpicks.android.model.TitleRelease
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.toMediaItemImpl
 import com.flykpicks.android.util.GenreTranslator
@@ -228,7 +229,8 @@ class BarcodeService @Inject constructor(
                 ScannedRelease(
                     item = it.toMediaItemImpl(genres),
                     edition = answer.edition,
-                    format = MediaFormat.fromRaw(answer.format),
+                    // Null for "Not sure": nobody has named the release's format (DEC-09).
+                    format = MediaFormat.fromRaw(answer.format)?.takeIf { it.isKnown },
                     alsoIncludes = answer.alsoIncludes.mapNotNull(MediaFormat::fromRaw),
                     yourDispute = answer.yourDispute,
                 )
@@ -291,6 +293,33 @@ class BarcodeService @Inject constructor(
 
     /** Every release on file for a title (EP-030b). Not a view: the server counts nothing for it. */
     suspend fun releases(flyksId: String): List<TitleReleaseDTO> = api.releases(flyksId)
+
+    /**
+     * The releases a title add lists (DEC-26, CLI-62), in the server's order. A title the
+     * catalog doesn't hold (404) has none, which skips the step, as an empty list does.
+     */
+    suspend fun titleReleases(flyksId: String): List<TitleRelease> =
+        try {
+            api.releases(flyksId).map { it.toTitleRelease() }
+        } catch (e: ApiError.Http) {
+            if (e.status == 404) emptyList() else throw e
+        }
+}
+
+/**
+ * The release as the add's list shows it. A format this build can't name reads as `UNKNOWN`, and
+ * so has no list: the add then asks for the copy's format.
+ */
+internal fun TitleReleaseDTO.toTitleRelease(): TitleRelease {
+    val main = MediaFormat.fromRaw(format) ?: MediaFormat.UNKNOWN
+    return TitleRelease(
+        mediaReleaseId = mediaReleaseId,
+        upc = upc,
+        format = main,
+        alsoIncludes = if (main.isKnown) alsoIncludes.mapNotNull(MediaFormat::fromRaw).filter { it.isKnown && it != main } else emptyList(),
+        edition = edition,
+        seasons = seasons.sorted(),
+    )
 }
 
 /** What the edition form offers: the tags (EP-093) and studio label suggestions (EP-092). */

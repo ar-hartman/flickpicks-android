@@ -1,27 +1,46 @@
 package com.flykpicks.android.testing
 
+import androidx.lifecycle.SavedStateHandle
 import com.flykpicks.android.service.AssetService
+import com.flykpicks.android.service.BarcodeService
+import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.service.GenreService
 import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.service.LibraryService
 import com.flykpicks.android.service.RecommendationsService
 import com.flykpicks.android.service.SearchService
 import com.flykpicks.android.service.TelemetryService
+import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.store.RecommendationSection
 import com.flykpicks.android.store.RecommendationsStore
 import com.flykpicks.android.store.SearchStore
+import com.flykpicks.android.ui.navigation.NavRoutes
+import com.flykpicks.android.ui.screens.search.SearchItemDetailViewModel
 import kotlinx.coroutines.CoroutineScope
 
 /** The app-wide stores over [net], wired to each other as Hilt wires them. */
-class TestStores(net: TestNetwork, scope: CoroutineScope) {
+class TestStores(net: TestNetwork, private val scope: CoroutineScope) {
     val genres = GenreStore(GenreService(net.api(), net.genres))
     val library = LibraryStore(LibraryService(net.api(), net.genres), genres, scope)
     val search = SearchStore(SearchService(net.api(), net.genres), genres)
     val recommendations = RecommendationsStore(RecommendationsService(net.api(), net.genres), genres, library, search, scope)
     val asset = AssetService(net.api(), net.genres)
     val impressions = ImpressionBatcher(TelemetryService(net.api()), net.tokenStore, net.telemetry, scope)
+    val barcode = BarcodeService(net.api(), net.genres)
+    val editionTags = EditionTagStore(EditionService(net.api()))
+
+    /** Discover's title screen for [flyksId], opened from [source], as Hilt builds it. */
+    fun searchDetail(
+        flyksId: String,
+        source: String,
+        encoder: FakePhotoEncoder = FakePhotoEncoder(),
+        backReader: FakeBackPhotoReader = FakeBackPhotoReader(),
+    ) = SearchItemDetailViewModel(
+        SavedStateHandle(mapOf(NavRoutes.ARG_FLYKS_ID to flyksId, NavRoutes.ARG_SOURCE to source)),
+        search, recommendations, library, asset, barcode, editionTags, encoder, backReader, scope,
+    )
 }
 
 /** A film as search, the recommendation rows and `GET v1/media/{id}` return it. Genre ids resolve through [GENRES_JSON]. */

@@ -1,10 +1,12 @@
 package com.flykpicks.android.model
 
 import com.flykpicks.android.api.ApiClient
+import com.flykpicks.android.api.endpoints.TitleReleaseDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.model.profile.OrderError
+import com.flykpicks.android.service.toTitleRelease
 import com.flykpicks.android.testing.movieJson
 import com.flykpicks.android.util.GenreTranslator
 import org.junit.Assert.assertEquals
@@ -73,8 +75,8 @@ class MappingTest {
         assertFalse(items[0].ownsSeason(2))
         assertEquals(MediaFormat.BLURAY, items[0].format)
         assertEquals(ItemCondition.LIKE_NEW, items[0].condition)
-        // An unknown format falls back like iOS; an unknown condition is "Not sure" (DEC-44, CLI-58).
-        assertEquals(MediaFormat.DVD, items[2].format)
+        // A format or condition the app can't name is "Not sure", as iOS reads one (CLI-57, CLI-58), never DVD.
+        assertEquals(MediaFormat.UNKNOWN, items[2].format)
         assertEquals(ItemCondition.UNKNOWN, items[2].condition)
     }
 
@@ -92,6 +94,30 @@ class MappingTest {
         val title = moshi.adapter(InventoryTitleDTO::class.java)
             .fromJson(INVENTORY_TV_JSON.replace("\"MINT\"", "\"UNKNOWN\""))!!
         assertEquals(ItemCondition.UNKNOWN, title.toLibraryItems(genres)[2].condition)
+    }
+
+    /** DEC-09: "Not sure" is a format the server keeps (`UNKNOWN`), last in the menu and never in a case. */
+    @Test
+    fun formats_haveNotSure_lastInTheMenu_andOutOfTheCase() {
+        assertEquals(MediaFormat.UNKNOWN, MediaFormat.fromRaw("UNKNOWN"))
+        assertEquals("Not sure", MediaFormat.UNKNOWN.displayName)
+        assertFalse(MediaFormat.UNKNOWN.isKnown)
+        assertEquals(MediaFormat.known + MediaFormat.UNKNOWN, MediaFormat.menu)
+        assertFalse(MediaFormat.UNKNOWN in MediaFormat.known)
+    }
+
+    /** EP-030b's rows (CLI-62): a format nobody named reads as UNKNOWN, with nothing else in its case. */
+    @Test
+    fun titleReleases_mapTheirFormats_andSortTheirSeasons() {
+        val dto = moshi.adapter(TitleReleaseDTO::class.java).fromJson(
+            """{"mediaReleaseId":"r1","upc":"012345678905","format":"FOUR_K_ULTRA_HD","alsoIncludes":["BLURAY","LASERDISC"],"status":"VERIFIED","edition":null,"seasons":[3,1]}""",
+        )!!
+        assertEquals(
+            TitleRelease("r1", "012345678905", MediaFormat.UHD_4K, listOf(MediaFormat.BLURAY), null, listOf(1, 3)),
+            dto.toTitleRelease(),
+        )
+        assertEquals(MediaFormat.UNKNOWN, dto.copy(format = "LASERDISC").toTitleRelease().format)
+        assertEquals(emptyList<MediaFormat>(), dto.copy(format = "UNKNOWN").toTitleRelease().alsoIncludes)
     }
 
     @Test

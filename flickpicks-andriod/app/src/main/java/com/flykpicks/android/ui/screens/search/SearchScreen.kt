@@ -97,7 +97,7 @@ fun SearchScreen(
         rowsCovered = barcodeViewModel.isOpen,
         onRowsInView = viewModel::onRowsInView,
     )
-    BarcodeFlowSheet(barcodeViewModel, onOpenTitle = { onOpenTitle(it, FlykSource.SEARCH_BARCODE) })
+    BarcodeFlowSheet(barcodeViewModel, onOpenTitle = { onOpenTitle(it.item, FlykSource.SEARCH_BARCODE) })
 }
 
 /** The wordmark and search field stay put; the rows scroll beneath them. */

@@ -11,8 +11,8 @@ import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.image.BackPhotoBarcodeReader
 import com.flykpicks.android.image.DiscPhoto
 import com.flykpicks.android.image.DiscPhotoEncoder
-import com.flykpicks.android.image.barcodesMatch
 import com.flykpicks.android.model.BarcodeDisputeDTO
+import com.flykpicks.android.model.BarcodeScan
 import com.flykpicks.android.model.EditionDTO
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.MediaFormat
@@ -20,6 +20,7 @@ import com.flykpicks.android.model.suggestedEditionTags
 import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.BarcodeServiceError
 import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.service.LibraryAddError
 import com.flykpicks.android.service.SubmissionPhotos
 import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.GenreStore
@@ -32,6 +33,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+/** The title the user chose to open from a scan, and the scan its add sends (CLI-62). */
+data class AcceptedScan(val item: MediaItemImpl, val scan: BarcodeScan)
 
 /** Where a scan has got to (iOS `BarcodeScanStore.Phase`). */
 sealed interface BarcodeScanPhase {
@@ -101,7 +105,11 @@ data class UnknownTitleForm(
     val year: String = "",
     /** Digits only; sent for a series alone. */
     val season: String = "",
-    val format: MediaFormat = MediaFormat.BLURAY,
+    /**
+     * Nothing is preselected (DEC-09, CLI-57): null until picked, and left out of the submission
+     * then, as on iOS. "Not sure" is sent as `UNKNOWN`.
+     */
+    val format: MediaFormat? = null,
     /** "Anything else in the case?" for [format] (DEC-34, LIB-11). */
     val case: CaseAnswer = CaseAnswer(),
     /** As printed on the case. */
@@ -133,14 +141,26 @@ data class UnknownTitleForm(
     val requiredPhotos: List<DiscPhotoKind>
         get() = if (needsDiscsPhoto) DiscPhotoKind.entries else listOf(DiscPhotoKind.FRONT, DiscPhotoKind.BACK)
 
+    /**
+     * The release [submission] leaves on file, for the add that follows "That's It" (as iOS's
+     * `submittedScan`): a known format and its case are the copy's, the whole case in tier
+     * order with the highest first, as the server keeps it (DEC-34). None picked, or "Not sure",
+     * lets the add name one.
+     */
+    fun scan(upc: String): BarcodeScan {
+        val main = format?.takeIf { it.isKnown } ?: return BarcodeScan(upc, MediaFormat.UNKNOWN)
+        val all = inTierOrder(case.alsoIncludes(main) + main)
+        return BarcodeScan(upc, all.first(), all.drop(1))
+    }
+
     fun submission(upc: String) = BarcodeSubmission(
         upc = upc,
         title = title.trim(),
         mediaType = mediaType.raw,
         year = year.toIntOrNull(),
         season = if (mediaType == SubmissionMediaType.TV) season.toIntOrNull() else null,
-        format = format.raw,
-        alsoIncludes = case.alsoIncludes(format).map { it.raw },
+        format = format?.raw,
+        alsoIncludes = format?.let { main -> case.alsoIncludes(main).map { it.raw } },
         editionName = editionName.collapsedSpaces().ifEmpty { null },
         editionTags = editionTags.toList().ifEmpty { null },
         studioLabel = studioLabel.collapsedSpaces().ifEmpty { null },
@@ -211,6 +231,9 @@ class BarcodeScanViewModel @Inject constructor(
     var form by mutableStateOf(UnknownTitleForm())
         private set
 
+    /** The form as last sent, for the scan the add after "That's It" carries. */
+    private var lastSubmitted: UnknownTitleForm? = null
+
     /** Why the last submission failed, shown above the form. */
     var submissionError by mutableStateOf<String?>(null)
         private set
@@ -231,20 +254,18 @@ class BarcodeScanViewModel @Inject constructor(
     var photosRequired by mutableStateOf(false)
         private set
 
-    var photos by mutableStateOf<Map<DiscPhotoKind, DiscPhoto>>(emptyMap())
-        private set
+    private val casePhotos = CasePhotos(viewModelScope, photoEncoder, backPhotoReader) { upc }
+
+    val photos: Map<DiscPhotoKind, DiscPhoto> get() = casePhotos.photos
 
     /** The photo being prepared, if any. */
-    var preparingPhoto by mutableStateOf<DiscPhotoKind?>(null)
-        private set
+    val preparingPhoto: DiscPhotoKind? get() = casePhotos.preparing
 
     /** Why the last photo couldn't be used. */
-    var photoError by mutableStateOf<String?>(null)
-        private set
+    val photoError: String? get() = casePhotos.error
 
     /** What the back photo showed; null until one is read, or if it couldn't be. */
-    var backPhotoCheck by mutableStateOf<BackPhotoCheck?>(null)
-        private set
+    val backPhotoCheck: BackPhotoCheck? get() = casePhotos.backCheck
 
     /** The form can be sent: its fields are, and every photo it needs is there. */
     val canSubmit: Boolean
@@ -252,9 +273,15 @@ class BarcodeScanViewModel @Inject constructor(
             (!photosRequired || form.requiredPhotos.all { it in photos })
 
     private var upc: String? = null
+
+    /**
+     * The title whose scan's add found the barcode gone (`barcode_not_on_file`) and opened the
+     * form ([openForm]): a match of the same title goes back to its add.
+     */
+    var addingTo: String? = null
+        private set
+
     private var job: Job? = null
-    private var photoJob: Job? = null
-    private var photoGeneration = 0
     private var labelJob: Job? = null
     private var tagsJob: Job? = null
 
@@ -268,6 +295,21 @@ class BarcodeScanViewModel @Inject constructor(
     fun close() {
         reset()
         isOpen = false
+    }
+
+    /**
+     * A scan's add of [titleId] answered `422 barcode_not_on_file` (CLI-62, as iOS CLI-33): the
+     * form opens for [upc] as after a lookup's 404, photos required, under the app's banner.
+     * "That's It" on the same title then goes back to that title's add ([accept]).
+     */
+    fun openForm(upc: String, titleId: String): Job? {
+        val tags = open()
+        this.upc = upc
+        addingTo = titleId
+        photosRequired = true
+        submissionError = LibraryAddError.BarcodeNotOnFile.userMessage
+        phase = BarcodeScanPhase.Unknown(upc)
+        return tags
     }
 
     /** "Scan Again": back to the camera, forgetting this barcode and the form. */
@@ -344,37 +386,16 @@ class BarcodeScanViewModel @Inject constructor(
      */
     fun attachPhoto(kind: DiscPhotoKind, photoUri: String): Job? {
         if (phase !is BarcodeScanPhase.Unknown) return null
-        photoJob?.cancel()
-        photoError = null
-        preparingPhoto = kind
-        if (kind == DiscPhotoKind.BACK) backPhotoCheck = null
-        // A retake replaces a photo still being prepared; only the latest one clears the spinner.
-        val generation = ++photoGeneration
-        return viewModelScope.launch {
-            try {
-                val photo = photoEncoder.encode(photoUri)
-                photos = photos + (kind to photo)
-                if (kind == DiscPhotoKind.BACK) backPhotoCheck = checkBackPhoto(photo)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                photoError = e.userFacingMessage
-            } finally {
-                if (generation == photoGeneration) preparingPhoto = null
-            }
-        }.also { photoJob = it }
+        return casePhotos.attach(kind, photoUri)
     }
 
     fun removePhoto(kind: DiscPhotoKind) {
         if (phase !is BarcodeScanPhase.Unknown) return
-        photos = photos - kind
-        if (kind == DiscPhotoKind.BACK) backPhotoCheck = null
+        casePhotos.remove(kind)
     }
 
     /** The camera or picker couldn't be opened (no permission, no camera app). */
-    fun photoUnavailable(message: String) {
-        photoError = message
-    }
+    fun photoUnavailable(message: String) = casePhotos.unavailable(message)
 
     /** "Find Title": the server matches the form to a title for the user to confirm. */
     fun submit(): Job? {
@@ -391,7 +412,8 @@ class BarcodeScanViewModel @Inject constructor(
             SubmissionPhotos.NONE
         }
         submissionError = null
-        photoError = null
+        casePhotos.clearError()
+        lastSubmitted = form
         phase = BarcodeScanPhase.Submitting
         return start {
             phase = try {
@@ -421,18 +443,22 @@ class BarcodeScanViewModel @Inject constructor(
     }
 
     /**
-     * "View Details" / "That's It": closes the sheet and returns the title to open, which the
-     * detail screen will find in [SearchStore]. Null unless a title is showing.
+     * "View Details" / "That's It": closes the sheet and returns the title to open, with the scan
+     * its add sends (CLI-62), which the detail screen will find in [SearchStore]. After the form,
+     * the scan is the release the form left on file, so the add shows its case read-only. Null
+     * unless a title is showing.
      */
-    fun accept(): MediaItemImpl? {
-        val item = when (val current = phase) {
-            is BarcodeScanPhase.Found -> current.item
-            is BarcodeScanPhase.Confirming -> current.item
+    fun accept(): AcceptedScan? {
+        val upc = upc ?: return null
+        val accepted = when (val current = phase) {
+            is BarcodeScanPhase.Found ->
+                AcceptedScan(current.item, BarcodeScan(upc, current.format ?: MediaFormat.UNKNOWN, current.alsoIncludes))
+            is BarcodeScanPhase.Confirming -> AcceptedScan(current.item, (lastSubmitted ?: form).scan(upc))
             else -> return null
         }
-        searchStore.showScanned(item)
+        searchStore.showScanned(accepted.item, accepted.scan)
         close()
-        return item
+        return accepted
     }
 
     /**
@@ -479,22 +505,6 @@ class BarcodeScanViewModel @Inject constructor(
     /** Tag name → label, for showing an edition. */
     val tagLabels: Map<String, String> get() = tags.associate { it.tag to it.label }
 
-    private suspend fun checkBackPhoto(photo: DiscPhoto): BackPhotoCheck? {
-        val scanned = upc ?: return null
-        val found = try {
-            backPhotoReader.read(photo)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        } ?: return null
-        return when {
-            found.isEmpty() -> BackPhotoCheck.NOT_FOUND
-            barcodesMatch(scanned, found) -> BackPhotoCheck.MATCH
-            else -> BackPhotoCheck.MISMATCH
-        }
-    }
-
     private fun loadTags(): Job? {
         if (tags.isNotEmpty()) return null
         tagsJob?.cancel()
@@ -520,20 +530,17 @@ class BarcodeScanViewModel @Inject constructor(
     private fun reset() {
         job?.cancel()
         job = null
-        photoJob?.cancel()
-        photoJob = null
         labelJob?.cancel()
         labelJob = null
         upc = null
+        addingTo = null
+        lastSubmitted = null
         phase = BarcodeScanPhase.Scanning
         form = UnknownTitleForm()
         submissionError = null
         labelSuggestions = emptyList()
         photosRequired = false
-        photos = emptyMap()
-        preparingPhoto = null
-        photoError = null
-        backPhotoCheck = null
+        casePhotos.clear()
         dispute.close()
         preparingDispute = false
     }

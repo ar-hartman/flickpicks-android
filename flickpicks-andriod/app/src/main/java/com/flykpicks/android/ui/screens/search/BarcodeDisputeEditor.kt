@@ -209,7 +209,7 @@ suspend fun BarcodeService.disputedRelease(copy: LibraryItemImpl): DisputedRelea
         title = copy.title.takeIf { release != null },
         mediaType = if (isSeries) SubmissionMediaType.TV else SubmissionMediaType.MOVIE,
         year = copy.year.takeIf { release != null && it > 0 }?.toString(),
-        format = if (release != null) MediaFormat.fromRaw(release.format) else MediaFormat.fromRaw(copy.formatRaw),
+        format = (if (release != null) MediaFormat.fromRaw(release.format) else MediaFormat.fromRaw(copy.formatRaw))?.takeIf { it.isKnown },
         alsoIncludes = (release?.alsoIncludes?.mapNotNull(MediaFormat::fromRaw) ?: copy.alsoIncludes).toSet(),
         edition = if (release != null) release.edition else copy.releaseEdition,
         seasons = release?.knownSeasons?.takeIf { isSeries },

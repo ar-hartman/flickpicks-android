@@ -1,6 +1,7 @@
 package com.flykpicks.android.store
 
 import com.flykpicks.android.api.userFacingMessage
+import com.flykpicks.android.model.BarcodeScan
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.service.SearchService
 import kotlinx.coroutines.CancellationException
@@ -51,6 +52,7 @@ class SearchStore @Inject constructor(
     private val lock = Any()
     private var generation = 0
     private var scanned: MediaItemImpl? = null
+    private var scannedRelease: BarcodeScan? = null
 
     fun item(flyksId: String): MediaItemImpl? =
         _state.value.items.firstOrNull { it.flyksId == flyksId }
@@ -60,9 +62,18 @@ class SearchStore @Inject constructor(
      * Keeps [item], the title a barcode scan is opening, for its detail screen to find (iOS hands
      * the title to the screen). Replaces the last one; [clear] forgets it.
      */
-    fun showScanned(item: MediaItemImpl) {
-        synchronized(lock) { scanned = item }
+    fun showScanned(item: MediaItemImpl, scan: BarcodeScan? = null) {
+        synchronized(lock) {
+            scanned = item
+            scannedRelease = scan
+        }
     }
+
+    /**
+     * The barcode [flyksId] was last scanned from, for its add to send (CLI-62, as iOS hands the
+     * scan to the screen); null when it wasn't the last title scanned.
+     */
+    fun scan(flyksId: String): BarcodeScan? = synchronized(lock) { scannedRelease.takeIf { scanned?.flyksId == flyksId } }
 
     /**
      * Searches for [query], replacing the last results. Runs in the caller's scope, so it stops
@@ -95,6 +106,7 @@ class SearchStore @Inject constructor(
         synchronized(lock) {
             generation++
             scanned = null
+            scannedRelease = null
             _state.value = SearchResults(generation = generation)
         }
     }

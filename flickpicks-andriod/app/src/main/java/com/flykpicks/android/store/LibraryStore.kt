@@ -10,6 +10,7 @@ import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.service.LibraryService
+import com.flykpicks.android.service.SubmissionPhotos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -203,15 +204,21 @@ class LibraryStore @Inject constructor(
         mutate(edit = null) { libraryService.updateOwnedSeasons(itemId, ownedSeasons, selectAllSeasons) }
     }
 
+    /** One add (EP-039): see [LibraryService.addMediaItem] for what each piece means. */
     suspend fun addFromSearchItem(
         item: MediaItemImpl,
         format: MediaFormat,
         condition: ItemCondition,
         ownedSeasons: List<Int>? = null,
-        selectAllSeasons: Boolean = true,
+        selectAllSeasons: Boolean = false,
         alsoIncludes: List<MediaFormat>? = null,
+        upc: String? = null,
+        mediaReleaseId: String? = null,
+        photos: SubmissionPhotos? = null,
     ) {
-        mutate(edit = null) { libraryService.addMediaItem(item.flyksId, format, condition, ownedSeasons, selectAllSeasons, alsoIncludes) }
+        mutate(edit = null) {
+            libraryService.addMediaItem(item.flyksId, format, condition, ownedSeasons, selectAllSeasons, alsoIncludes, upc, mediaReleaseId, photos)
+        }
     }
 
     /**

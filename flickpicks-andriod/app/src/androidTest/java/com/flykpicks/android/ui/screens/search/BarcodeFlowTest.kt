@@ -188,10 +188,16 @@ class BarcodeFlowTest {
         phase = BarcodeScanPhase.Unknown("012569593466")
         show()
 
-        compose.onNodeWithText("Blu-Ray").performScrollTo().performClick()
+        // Nothing preselected, and "Not sure" last (DEC-09, CLI-62).
+        compose.onNodeWithText("Choose").performScrollTo().performClick()
+        compose.onNodeWithText("Not sure").assertIsDisplayed()
         compose.onNodeWithText("4K UHD").performClick()
-
         assertEquals(MediaFormat.UHD_4K, form.format)
+
+        compose.onNodeWithText("4K UHD").performScrollTo().performClick()
+        compose.onNodeWithText("Not sure").performClick()
+        assertEquals(MediaFormat.UNKNOWN, form.format)
+        compose.onNodeWithText("Anything else in the case?").assertDoesNotExist()
     }
 
     @Test

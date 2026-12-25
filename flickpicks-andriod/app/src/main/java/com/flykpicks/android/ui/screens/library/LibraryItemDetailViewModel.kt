@@ -216,7 +216,7 @@ class LibraryItemDetailViewModel @Inject constructor(
     /** A scanned copy's read-only format and edition (DEC-33), or null for a copy added by hand. */
     private fun scannedDetails(copy: LibraryItemImpl): ScannedCopyDetails? {
         if (!copy.isScanned) return null
-        // UNKNOWN has no case in the app yet (CLI-57), so it's named from the server's token.
+        // Named from the server's token, so one this build doesn't know reads "Not sure" too.
         val main = MediaFormat.fromRaw(copy.formatRaw)?.displayName ?: NOT_SURE
         return ScannedCopyDetails(
             formats = caseFormatsText(main, copy.alsoIncludes),

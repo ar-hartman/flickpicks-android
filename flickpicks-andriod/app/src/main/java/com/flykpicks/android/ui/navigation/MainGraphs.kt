@@ -97,7 +97,13 @@ fun NavGraphBuilder.searchGraph(nav: NavController) {
             )
         }
         composable(NavRoutes.SearchDetail.route) { entry ->
-            SearchItemDetailScreen(viewModel = hiltViewModel(), onBack = { nav.popFrom(entry) })
+            SearchItemDetailScreen(
+                viewModel = hiltViewModel(),
+                // Its own scan sheet: the disc form a scan's add opens when the barcode is gone (CLI-62).
+                barcodeViewModel = hiltViewModel(),
+                onBack = { nav.popFrom(entry) },
+                onOpenScanned = { item -> nav.navigateFrom(entry, NavRoutes.SearchDetail.build(item.flyksId, FlykSource.SEARCH_BARCODE)) },
+            )
         }
     }
 }

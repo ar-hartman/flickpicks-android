@@ -333,7 +333,7 @@ class LibraryStoreTest {
         assertEquals(listOf("heat-dvd"), store.ids)
         assertFalse("a mutation's answer is one title, not the library", store.state.value.hasLoaded)
         assertEquals(
-            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"GOOD","selectAllSeasons":true}""",
+            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"GOOD","selectAllSeasons":false}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
     }

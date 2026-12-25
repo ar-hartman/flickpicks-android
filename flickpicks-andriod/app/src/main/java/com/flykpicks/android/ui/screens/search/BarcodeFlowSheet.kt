@@ -99,11 +99,12 @@ import com.flykpicks.android.ui.theme.SerifFamily
 
 /**
  * Scanning a disc (blueprint §14, iOS `BarcodeFlowView`), in a full-height sheet over Discover
- * while [BarcodeScanViewModel.isOpen]. [onOpenTitle] gets the title the user chose to open; the
+ * while [BarcodeScanViewModel.isOpen], or over a title whose scan's add found its barcode gone
+ * (CLI-62). [onOpenTitle] gets the title the user chose to open, with the scan its add sends; the
  * sheet has closed by then. Back, or swiping the sheet away, closes it from any step, as on iOS.
  */
 @Composable
-fun BarcodeFlowSheet(viewModel: BarcodeScanViewModel, onOpenTitle: (MediaItemImpl) -> Unit) {
+fun BarcodeFlowSheet(viewModel: BarcodeScanViewModel, onOpenTitle: (AcceptedScan) -> Unit) {
     if (!viewModel.isOpen) return
     val haptics = LocalHapticFeedback.current
     val photoActions = rememberDiscPhotoActions(onPhoto = viewModel::attachPhoto, onUnavailable = viewModel::photoUnavailable)
@@ -452,13 +453,15 @@ private fun UnknownTitleStep(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     FormLabel("Format")
                     Spacer(Modifier.weight(1f))
-                    ValueMenu(
+                    // Nothing preselected, and "Not sure" last (DEC-09, as iOS CLI-27 lists it).
+                    ValueMenu<MediaFormat?>(
                         selected = form.format,
-                        options = MediaFormat.entries,
-                        name = { it.displayName },
-                        onSelect = { format -> onFormChange { it.withFormat(format) } },
+                        options = MediaFormat.menu,
+                        name = { it?.displayName ?: "Choose" },
+                        onSelect = { format -> format?.let { f -> onFormChange { it.withFormat(f) } } },
                         enabled = true,
                         clickLabel = "Change format",
+                        dividerBefore = MediaFormat.UNKNOWN,
                     )
                 }
                 // The first submitter's answer becomes the release's (DEC-34).
@@ -568,12 +571,18 @@ private fun PhotosCard(form: UnknownTitleForm, state: SubmissionFormUi, actions:
             }
         }
         if (form.needsDiscsPhoto) FieldNote("With more than one disc, add a photo of the case open with every disc in it.")
-        when (state.backPhotoCheck) {
-            BackPhotoCheck.NOT_FOUND -> FieldNote("We couldn’t read a barcode in the back photo. If it’s blurry or has glare, retake it.", isProblem = true)
-            BackPhotoCheck.MISMATCH -> FieldNote("The barcode in the back photo isn’t the one you scanned. Check it’s this disc’s case.", isProblem = true)
-            BackPhotoCheck.MATCH, null -> Unit
-        }
+        BackPhotoNote(state.backPhotoCheck)
         state.photoError?.let { FieldNote(it, isProblem = true) }
+    }
+}
+
+/** What the back photo showed, when it isn't the scanned barcode (a warning only, CLI-29). */
+@Composable
+internal fun BackPhotoNote(check: BackPhotoCheck?) {
+    when (check) {
+        BackPhotoCheck.NOT_FOUND -> FieldNote("We couldn’t read a barcode in the back photo. If it’s blurry or has glare, retake it.", isProblem = true)
+        BackPhotoCheck.MISMATCH -> FieldNote("The barcode in the back photo isn’t the one you scanned. Check it’s this disc’s case.", isProblem = true)
+        BackPhotoCheck.MATCH, null -> Unit
     }
 }
 
@@ -586,6 +595,19 @@ private fun PhotoSlot(
     isPreparing: Boolean,
     enabled: Boolean,
     actions: SubmissionFormActions,
+) = PhotoSlot(kind, taken, thumbnail, isPreparing, enabled, actions.onTakePhoto, actions.onChoosePhoto, actions.onRemovePhoto)
+
+/** One photo, as the disc form and the scan's fill-in add show it (CLI-62). */
+@Composable
+internal fun PhotoSlot(
+    kind: DiscPhotoKind,
+    taken: Boolean,
+    thumbnail: ImageBitmap?,
+    isPreparing: Boolean,
+    enabled: Boolean,
+    onTake: (DiscPhotoKind) -> Unit,
+    onChoose: (DiscPhotoKind) -> Unit,
+    onRemove: (DiscPhotoKind) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
@@ -614,16 +636,16 @@ private fun PhotoSlot(
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text(if (taken) "Retake Photo" else "Take Photo") }, onClick = {
                     menuOpen = false
-                    actions.onTakePhoto(kind)
+                    onTake(kind)
                 })
                 DropdownMenuItem(text = { Text("Choose from Photos") }, onClick = {
                     menuOpen = false
-                    actions.onChoosePhoto(kind)
+                    onChoose(kind)
                 })
                 if (taken) {
                     DropdownMenuItem(text = { Text("Remove", color = FlykColors.DangerRed) }, onClick = {
                         menuOpen = false
-                        actions.onRemovePhoto(kind)
+                        onRemove(kind)
                     })
                 }
             }

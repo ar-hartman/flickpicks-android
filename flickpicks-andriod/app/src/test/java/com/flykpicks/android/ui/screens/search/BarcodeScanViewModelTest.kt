@@ -1,16 +1,14 @@
 package com.flykpicks.android.ui.screens.search
 
-import androidx.lifecycle.SavedStateHandle
 import com.flykpicks.android.api.endpoints.FlykSource
-import com.flykpicks.android.image.BackPhotoBarcodeReader
-import com.flykpicks.android.image.DiscPhoto
-import com.flykpicks.android.image.DiscPhotoEncoder
-import com.flykpicks.android.image.UnreadablePhotoException
+import com.flykpicks.android.model.BarcodeScan
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.EditionService
 import com.flykpicks.android.store.EditionTagStore
+import com.flykpicks.android.testing.FakeBackPhotoReader
+import com.flykpicks.android.testing.FakePhotoEncoder
 import com.flykpicks.android.testing.LIBRARY_PATH
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.TestNetwork
@@ -18,10 +16,10 @@ import com.flykpicks.android.testing.TestStores
 import com.flykpicks.android.testing.errorJson
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.movieItemJson
+import com.flykpicks.android.testing.partsOf
 import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.testing.tvItemJson
-import com.flykpicks.android.ui.navigation.NavRoutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,9 +31,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
-import okhttp3.MultipartReader
-import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,7 +38,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.IOException
 
 private const val LOOKUP_PATH = "v1/search/barcode"
 private const val SUBMIT_PATH = "v1/media/submissions"
@@ -72,7 +66,7 @@ class BarcodeScanViewModelTest {
     private val routes = Routes()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val encoder = FakePhotoEncoder()
-    private val backReader = FakeBackPhotoReader()
+    private val backReader = FakeBackPhotoReader(setOf(UPC))
 
     private val heat = movieItemJson("heat", "Heat", "[80, 18]")
     private val peaks = tvItemJson("peaks", "Twin Peaks")
@@ -292,7 +286,7 @@ class BarcodeScanViewModelTest {
         vm.submit().await()
 
         assertEquals(
-            """{"upc":"$UPC","title":"Twin Peaks","mediaType":"tv","season":2,"format":"BLURAY","alsoIncludes":[]}""",
+            """{"upc":"$UPC","title":"Twin Peaks","mediaType":"tv","season":2}""",
             partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
         )
     }
@@ -327,7 +321,7 @@ class BarcodeScanViewModelTest {
         vm.submit().await()
 
         assertEquals(
-            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"BLURAY","alsoIncludes":[],"studioLabel":"Arrow Video","discCount":1}""",
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","studioLabel":"Arrow Video","discCount":1}""",
             partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
         )
     }
@@ -792,19 +786,13 @@ class BarcodeScanViewModelTest {
         routes.on("v1/media/heat", json(heat))
         vm.onBarcodeScanned(UPC).await()
 
-        val item = vm.accept()
+        val accepted = vm.accept()
 
-        assertEquals("heat", item?.flyksId)
+        assertEquals("heat", accepted?.item?.flyksId)
         assertFalse(vm.isOpen)
-        val detail = SearchItemDetailViewModel(
-            SavedStateHandle(mapOf(NavRoutes.ARG_FLYKS_ID to "heat", NavRoutes.ARG_SOURCE to FlykSource.SEARCH_BARCODE)),
-            stores.search,
-            stores.recommendations,
-            stores.library,
-            stores.asset,
-            appScope,
-        )
+        val detail = stores.searchDetail("heat", FlykSource.SEARCH_BARCODE)
         assertEquals("Heat", detail.item?.title)
+        assertEquals("the add sends the barcode, as the release's", BarcodeScan(UPC, MediaFormat.BLURAY), detail.scan)
         routes.awaitRequests("v1/media/heat", 1)
         assertEquals(FlykSource.SEARCH_BARCODE, routes.requestsTo("v1/media/heat").single().headers[FlykSource.HEADER])
     }
@@ -817,8 +805,67 @@ class BarcodeScanViewModelTest {
         attachCasePhotos()
         vm.submit().await()
 
-        assertEquals("peaks", vm.accept()?.flyksId)
+        assertEquals("peaks", vm.accept()?.item?.flyksId)
         assertEquals("Twin Peaks", stores.search.item("peaks")?.title)
+    }
+
+    /** CLI-62: the add after the disc form takes the case as submitted, its highest tier the copy's format. */
+    @Test
+    fun aConfirmedMatch_carriesTheSubmittedCase_highestTierFirst() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm {
+            it.copy(title = "Heat").withFormat(MediaFormat.BLURAY)
+                .copy(case = CaseAnswer().answering(true).toggling(MediaFormat.DIGITAL).toggling(MediaFormat.UHD_4K))
+        }
+        attachCasePhotos()
+        vm.submit().await()
+        vm.editForm { it.copy(title = "Edited after sending") }
+
+        val accepted = vm.accept()
+
+        assertEquals(BarcodeScan(UPC, MediaFormat.UHD_4K, listOf(MediaFormat.BLURAY, MediaFormat.DIGITAL)), accepted?.scan)
+        assertEquals(accepted?.scan, stores.search.scan("heat"))
+    }
+
+    /** DEC-09 on the disc form: "Not sure" goes as UNKNOWN, with nothing else in the case. */
+    @Test
+    fun notSure_isSentAsUnknown_andTheAddAsksAgain() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat").withFormat(MediaFormat.UNKNOWN) }
+        attachCasePhotos()
+
+        vm.submit().await()
+
+        assertEquals(
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"UNKNOWN","alsoIncludes":[]}""",
+            partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
+        )
+        assertEquals(BarcodeScan(UPC, MediaFormat.UNKNOWN), vm.accept()?.scan)
+    }
+
+    @Test
+    fun aFoundReleaseWithNoFormat_isAddedAsUnknown() {
+        routes.on(LOOKUP_PATH, json("""{"item":$heat,"format":"UNKNOWN","alsoIncludes":[],"status":"PROVISIONAL","edition":null,"yourDispute":null}"""))
+        vm.onBarcodeScanned(UPC).await()
+
+        assertEquals(BarcodeScan(UPC, MediaFormat.UNKNOWN), vm.accept()?.scan)
+    }
+
+    /** CLI-62 (as iOS CLI-33 (g)): an add whose barcode left the catalog opens the form for it, photos and all. */
+    @Test
+    fun aBarcodeGoneFromTheCatalog_opensTheFormForIt_askingForPhotos() {
+        vm.close()
+
+        vm.openForm(UPC, "heat").await()
+
+        assertTrue(vm.isOpen)
+        assertEquals(BarcodeScanPhase.Unknown(UPC), vm.phase)
+        assertTrue(vm.photosRequired)
+        assertEquals("heat", vm.addingTo)
+        assertEquals("This barcode isn’t in our catalog any more. Tell us about the disc to add it.", vm.submissionError)
+        assertEquals("the form starts empty", UnknownTitleForm(), vm.form)
     }
 
     @Test
@@ -1043,38 +1090,3 @@ class BarcodeScanViewModelTest {
     }
 }
 
-/** Each photo becomes the bytes `jpeg:<uri>`, so a test can tell which photo went where. */
-private class FakePhotoEncoder : DiscPhotoEncoder {
-    val unreadable = mutableSetOf<String>()
-
-    override suspend fun encode(photoUri: String): DiscPhoto {
-        if (photoUri in unreadable) throw UnreadablePhotoException(IOException("not an image"))
-        return DiscPhoto("jpeg:$photoUri".toByteArray(), "image/jpeg", thumbnail = null)
-    }
-}
-
-/** Finds [found] on every back photo; null is a reader that couldn't run. */
-private class FakeBackPhotoReader(var found: Set<String>? = setOf(UPC)) : BackPhotoBarcodeReader {
-    override suspend fun read(photo: DiscPhoto): Set<String>? = found
-}
-
-/** One part of a multipart request, as sent. */
-private class SentPart(val contentType: String?, val fileName: String?, val bytes: ByteArray) {
-    val text: String get() = bytes.toString(Charsets.UTF_8)
-}
-
-/** [request]'s multipart parts by name, in the order sent. */
-private fun partsOf(request: RecordedRequest): Map<String, SentPart> {
-    val type = checkNotNull(request.headers["Content-Type"])
-    assertTrue(type, type.startsWith("multipart/form-data"))
-    val reader = MultipartReader(Buffer().write(checkNotNull(request.body)), type.substringAfter("boundary="))
-    val parts = LinkedHashMap<String, SentPart>()
-    while (true) {
-        val part = reader.nextPart() ?: break
-        val disposition = checkNotNull(part.headers["Content-Disposition"])
-        val name = Regex("""name="([^"]+)"""").find(disposition)!!.groupValues[1]
-        val fileName = Regex("""filename="([^"]+)"""").find(disposition)?.groupValues?.get(1)
-        parts[name] = SentPart(part.headers["Content-Type"], fileName, part.body.readByteArray())
-    }
-    return parts
-}

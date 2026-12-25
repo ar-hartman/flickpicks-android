@@ -19,6 +19,34 @@ import com.flykpicks.android.util.GenreTranslator
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Why an add (EP-039) was refused, in the app's words (iOS `LibraryChangeError`, CLI-27, CLI-62). */
+sealed class LibraryAddError(detail: String) : Exception(detail), UserFacingError {
+    /**
+     * `400 photo_required`: the scanned disc's release has no format yet, and naming one needs
+     * photos of the case. The add sheet then shows the format menu and the photos.
+     */
+    data object FormatNeedsPhotos : LibraryAddError("photo_required") {
+        override val userMessage
+            get() = "Nobody has named this disc’s format yet. Add photos of the case’s front and back to name it, or choose Not sure."
+    }
+
+    /**
+     * `422 barcode_not_on_file`: the scanned barcode's release is gone. The disc form opens for
+     * it, with this as its banner (agreed with iOS CLI-33).
+     */
+    data object BarcodeNotOnFile : LibraryAddError("barcode_not_on_file") {
+        override val userMessage get() = "This barcode isn’t in our catalog any more. Tell us about the disc to add it."
+    }
+
+    /**
+     * `422 release_not_for_title`: the release picked from the list has moved to another title
+     * since it was read. The list is read again, with this above it.
+     */
+    data object ReleaseNotForTitle : LibraryAddError("release_not_for_title") {
+        override val userMessage get() = "That release has moved to another title. Choose again from the list as it is now."
+    }
+}
+
 /** Why a copy's change (EP-041) was refused, in the app's words. */
 sealed class LibraryUpdateError(detail: String) : Exception(detail), UserFacingError {
     /** `400 scanned_copy_locked`: a scanned copy's format is its barcode's (DEC-33). Same words as iOS. */
@@ -70,19 +98,57 @@ class LibraryService @Inject constructor(
         }
 
     /**
-     * For TV, [ownedSeasons] + [selectAllSeasons] choose the seasons; ignored for movies.
-     * [alsoIncludes] is the answer to "Anything else in the case?" (LIB-11); null leaves it out.
+     * For a series, [ownedSeasons] or [selectAllSeasons] choose the seasons; a movie sends
+     * neither (`selectAllSeasons` on a movie is `400 invalid_seasons`, CLI-74). [alsoIncludes]
+     * is the answer to "Anything else in the case?" (LIB-11); null leaves it out. [upc] is a
+     * scan's barcode, [mediaReleaseId] a release picked from the title's list (DEC-26). [photos]
+     * of the case go with a scan's add that names its release's format (DEC-45 (7)), as
+     * multipart.
      */
     suspend fun addMediaItem(
         flyksId: String,
         format: MediaFormat,
         condition: ItemCondition,
         ownedSeasons: List<Int>? = null,
-        selectAllSeasons: Boolean = true,
+        selectAllSeasons: Boolean = false,
         alsoIncludes: List<MediaFormat>? = null,
-    ): LibraryTitleChange = api.addItem(
-        AddMediaItemToLibraryPayload(flyksId, format.raw, condition.raw, ownedSeasons, selectAllSeasons, alsoIncludes?.map { it.raw }),
-    ).toTitleChange(genres)
+        upc: String? = null,
+        mediaReleaseId: String? = null,
+        photos: SubmissionPhotos? = null,
+    ): LibraryTitleChange {
+        val payload = AddMediaItemToLibraryPayload(
+            mediaItemFlyksID = flyksId,
+            format = format.raw,
+            condition = condition.raw,
+            ownedSeasons = ownedSeasons,
+            selectAllSeasons = selectAllSeasons,
+            upc = upc,
+            mediaReleaseId = mediaReleaseId,
+            alsoIncludes = alsoIncludes?.map { it.raw },
+        )
+        return mapHttpErrors({ addError(it, sentPhotos = photos != null) }) {
+            if (photos != null) api.addItemWithPhotos(payload, photos.parts()) else api.addItem(payload)
+        }.toTitleChange(genres)
+    }
+
+    /**
+     * EP-039's refusals the app words itself; null leaves the server's. The photo ones only when
+     * photos were sent: a plain add's 503 is the server's capacity answer, not the photo work's.
+     */
+    private fun addError(e: ApiError.Http, sentPhotos: Boolean): Throwable? =
+        when {
+            e.status == 400 && e.serverCode == "photo_required" -> LibraryAddError.FormatNeedsPhotos
+            e.status == 422 && e.serverCode == "barcode_not_on_file" -> LibraryAddError.BarcodeNotOnFile
+            e.status == 422 && e.serverCode == "release_not_for_title" -> LibraryAddError.ReleaseNotForTitle
+            !sentPhotos -> null
+            e.status == 413 -> BarcodeServiceError.PhotosTooLarge
+            e.status == 503 -> BarcodeServiceError.ServerBusy
+            e.status == 400 -> when (val code = e.serverCode) {
+                "photo_unsupported_type", "photo_dimensions_invalid", "photo_unreadable" -> BarcodeServiceError.PhotoRejected(code)
+                else -> null
+            }
+            else -> null
+        }
 
     /** [inventoryItemId] is [LibraryItemImpl.id] (per unit), not the title id. */
     suspend fun removeItem(inventoryItemId: String): LibraryTitleChange =

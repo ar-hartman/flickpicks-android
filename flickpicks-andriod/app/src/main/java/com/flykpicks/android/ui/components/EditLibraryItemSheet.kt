@@ -49,6 +49,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -204,7 +205,10 @@ private fun EditLibraryItemContent(
                 }
                 Text("From this disc’s barcode.", style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
             } else {
-                PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, onFormatChange, enabled = !state.isSaving)
+                PickerRow(
+                    "Format", state.format, MediaFormat.menu, { it.displayName }, onFormatChange,
+                    enabled = !state.isSaving, dividerBefore = MediaFormat.UNKNOWN,
+                )
                 CaseFormatsQuestion(state.format, state.case, onCaseChange, enabled = !state.isSaving)
             }
             HorizontalDivider(color = FlykColors.GroupedSeparator.copy(alpha = 0.1f))
@@ -336,9 +340,12 @@ internal fun SheetTopBar(
     }
 }
 
-/** The poster thumbnail and the title, with a line saying what the sheet is for. */
+/**
+ * The poster thumbnail and the title, with a line saying what the sheet is for, and [detail] in
+ * monospace under it (a scan's barcode, CLI-62).
+ */
 @Composable
-internal fun SheetTitleCard(title: String, posterUrl: String?, subtitle: String) {
+internal fun SheetTitleCard(title: String, posterUrl: String?, subtitle: String, detail: String? = null) {
     Row(
         Modifier.fillMaxWidth().sheetCard().padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -361,6 +368,9 @@ internal fun SheetTitleCard(title: String, posterUrl: String?, subtitle: String)
                 overflow = TextOverflow.Ellipsis,
             )
             Text(subtitle, style = FlykType.Subheadline, color = FlykColors.InkMuted)
+            detail?.let {
+                Text(it, style = FlykType.Caption.copy(fontFamily = FontFamily.Monospace), color = FlykColors.Ink.copy(alpha = 0.5f))
+            }
         }
     }
 }
@@ -379,7 +389,7 @@ internal fun SheetErrorCard(message: String) {
 
 /** A label and a value that can't be changed here. */
 @Composable
-private fun ReadOnlyRow(label: String, value: String) {
+internal fun ReadOnlyRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
         Text(

@@ -4,12 +4,15 @@ import com.flykpicks.android.model.InventoryMutationResponse
 import com.flykpicks.android.model.InventoryTitleDTO
 import com.flykpicks.android.model.PaginatedResponse
 import com.squareup.moshi.JsonClass
+import okhttp3.MultipartBody
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.Headers
+import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -42,6 +45,19 @@ interface LibraryApi {
     @POST("v1/users/inventory/media/add")
     suspend fun addItem(@Body body: AddMediaItemToLibraryPayload): InventoryMutationResponse
 
+    /**
+     * EP-039 as multipart (DEC-45 (7)): the add as the JSON part `add`, with photos of the case's
+     * `front` and `back`. Only for a scan's add that names the format of a release nobody had
+     * named one for; any other add is plain JSON.
+     */
+    @Multipart
+    @Headers(LIBRARY_SOURCE)
+    @POST("v1/users/inventory/media/add")
+    suspend fun addItemWithPhotos(
+        @Part("add") add: AddMediaItemToLibraryPayload,
+        @Part photos: List<MultipartBody.Part>,
+    ): InventoryMutationResponse
+
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/remove")
     suspend fun removeItem(@Body body: RemoveMediaItemPayload): InventoryMutationResponse
@@ -56,14 +72,28 @@ interface LibraryApi {
     suspend fun updateSeasons(@Body body: UpdateOwnedSeasonsPayload): InventoryMutationResponse
 }
 
-/** For TV, pass [ownedSeasons] + [selectAllSeasons]; the backend ignores both for movies. */
+/**
+ * EP-039's body. For a series, [ownedSeasons] or [selectAllSeasons] choose the seasons. A movie
+ * sends neither: since LIB-03 `selectAllSeasons: true` on a movie is `400 invalid_seasons`
+ * (CLI-74).
+ */
 @JsonClass(generateAdapter = true)
 data class AddMediaItemToLibraryPayload(
     val mediaItemFlyksID: String,
     val format: String,
     val condition: String,
     val ownedSeasons: List<Int>? = null,
-    val selectAllSeasons: Boolean = true,
+    val selectAllSeasons: Boolean = false,
+    /**
+     * The scanned barcode, on a scan's add (DEC-26, CLI-62): the copy is then the release's
+     * (`SCAN`). Never with [mediaReleaseId] (`400 invalid_request`).
+     */
+    val upc: String? = null,
+    /**
+     * The release picked from the title's list (EP-030b) on a title add (LIB-12): the copy links
+     * it but stays `MANUAL`. One no longer the title's is `422 release_not_for_title`.
+     */
+    val mediaReleaseId: String? = null,
     /**
      * `MediaFormat.raw` values: the case's other formats, from "Anything else in the case?"
      * (LIB-11, DEC-34). Null or empty: nothing else is in the case. Never `UNKNOWN`, and none

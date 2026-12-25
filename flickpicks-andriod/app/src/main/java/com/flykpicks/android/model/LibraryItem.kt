@@ -42,9 +42,9 @@ data class LibraryItemImpl(
     /** The user's own open dispute of the copy's release, shown as under review (LIB-09). */
     val openDispute: BarcodeDisputeDTO? = null,
     /**
-     * [format] as the server sent it. They differ for `UNKNOWN`, which the app has no case for
-     * yet (CLI-57) and shows as [format]'s fallback. A scanned copy's format can't change, so
-     * an edit sends this back as it came.
+     * [format] as the server sent it. They differ only for a token this build doesn't know,
+     * which [format] reads as `UNKNOWN`. A scanned copy's format can't change, so an edit sends
+     * this back as it came.
      */
     val formatRaw: String = format.raw,
     /** The case's other formats, in tier order (LIB-11). */
@@ -84,7 +84,8 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
                 backdropUrl = backdropUrl,
                 season = seasons?.joinToString(", "),
                 ownedSeasons = seasons,
-                format = MediaFormat.fromRaw(copy.format) ?: MediaFormat.DVD,
+                // A format the app has no case for is "Not sure", not a format nobody named (CLI-57).
+                format = MediaFormat.fromRaw(copy.format) ?: MediaFormat.UNKNOWN,
                 // A condition the app has no case for is "Not sure", as the server reads one (DEC-44, CLI-58).
                 condition = ItemCondition.fromRaw(copy.condition) ?: ItemCondition.UNKNOWN,
                 appraisalValue = copy.appraisalValue,

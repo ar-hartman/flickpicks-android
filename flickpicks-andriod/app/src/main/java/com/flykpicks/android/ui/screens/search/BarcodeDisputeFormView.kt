@@ -121,7 +121,7 @@ fun BarcodeDisputeFormContent(state: DisputeFormUi, actions: DisputeFormActions,
                 // Known formats only: a dispute names one (UNKNOWN is invalid_format).
                 ValueMenu<MediaFormat?>(
                     selected = fields.format,
-                    options = MediaFormat.entries,
+                    options = MediaFormat.known,
                     name = { it?.displayName ?: "Choose" },
                     onSelect = { format -> onEdit { it.copy(format = format) } },
                     enabled = enabled,
@@ -133,7 +133,7 @@ fun BarcodeDisputeFormContent(state: DisputeFormUi, actions: DisputeFormActions,
                 FormLabel("Also in the case")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // The format menu's own order, as on iOS; the request sends them in tier order.
-                    MediaFormat.entries.filter { it != fields.format }.forEach { format ->
+                    MediaFormat.known.filter { it != fields.format }.forEach { format ->
                         TagChip(
                             format.displayName,
                             isSelected = format in fields.alsoIncludes,

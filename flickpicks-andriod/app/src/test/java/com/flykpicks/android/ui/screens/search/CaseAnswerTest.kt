@@ -90,7 +90,7 @@ class CaseAnswerTest {
         )
         assertEquals(
             listOf(AddToLibraryRequest(BLURAY, ItemCondition.UNKNOWN, seasons = null, alsoIncludes = emptyList())),
-            AddToLibraryState(isTV = false).requests(),
+            AddToLibraryState(isTV = false).withFormat(BLURAY).requests(),
         )
     }
 
@@ -103,7 +103,7 @@ class CaseAnswerTest {
 
     @Test
     fun yesWithNothingPicked_holdsSave_forAFilm() {
-        val sheet = AddToLibraryState(isTV = false).copy(case = CaseAnswer().answering(true))
+        val sheet = AddToLibraryState(isTV = false).withFormat(BLURAY).copy(case = CaseAnswer().answering(true))
         assertFalse(sheet.canSave)
         assertFalse(sheet.casesAnswered)
         assertTrue(sheet.copy(case = sheet.case.toggling(DVD)).canSave)
@@ -128,7 +128,8 @@ class CaseAnswerTest {
 
     @Test
     fun aSeasonsYesWithNothingPicked_holdsSave_onlyOnceTheSeasonsAreConfirmed() {
-        val picked = AddToLibraryState(isTV = true).withAllSeasons(false).toggling(1).withSeasonCase(1, CaseAnswer().answering(true))
+        val picked = AddToLibraryState(isTV = true).withAllSeasons(false).toggling(1).withSeasonFormat(1, BLURAY)
+            .withSeasonCase(1, CaseAnswer().answering(true))
         assertTrue("the season's answer isn't shown yet", picked.casesAnswered)
         assertFalse(picked.copy(seasonsConfirmed = true).canSave)
         assertTrue(picked.copy(seasonsConfirmed = true).withSeasonCase(1, CaseAnswer()).canSave)

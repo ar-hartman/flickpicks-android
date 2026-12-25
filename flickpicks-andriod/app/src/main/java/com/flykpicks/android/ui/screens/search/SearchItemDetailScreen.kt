@@ -19,11 +19,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +34,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.flykpicks.android.model.MediaItemImpl
+import com.flykpicks.android.ui.components.AddSheetActions
 import com.flykpicks.android.ui.components.AddToLibrarySheet
+import com.flykpicks.android.ui.components.FillInPhotosUi
 import com.flykpicks.android.ui.components.DecoButton
 import com.flykpicks.android.ui.components.DetailHeroBanner
 import com.flykpicks.android.ui.components.GroupedDivider
@@ -48,9 +52,19 @@ import com.flykpicks.android.ui.theme.SerifFamily
 /**
  * A title opened from Discover (blueprint §10.6, iOS `SearchItemDetailView`): backdrop, title,
  * overview and "Add To Inventory". A series' seasons are offered in the add sheet.
+ *
+ * [barcodeViewModel] is the disc form a scan's add opens over the title when its barcode is gone
+ * (`barcode_not_on_file`, CLI-62). Settling on this title again opens its add; on another,
+ * [onOpenScanned] opens that title's screen with its scan. Null where a title is never opened
+ * from a scan (the Profile tab's copy of this screen).
  */
 @Composable
-fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> Unit) {
+fun SearchItemDetailScreen(
+    viewModel: SearchItemDetailViewModel,
+    onBack: () -> Unit,
+    barcodeViewModel: BarcodeScanViewModel? = null,
+    onOpenScanned: (MediaItemImpl) -> Unit = {},
+) {
     val library by viewModel.library.collectAsStateWithLifecycle()
 
     SearchItemDetailContent(
@@ -65,16 +79,47 @@ fun SearchItemDetailScreen(viewModel: SearchItemDetailViewModel, onBack: () -> U
     val item = viewModel.item
     val sheet = viewModel.addSheet
     if (item != null && sheet != null) {
+        val photoActions = rememberDiscPhotoActions(
+            onPhoto = { kind, uri -> viewModel.attachPhoto(kind, uri) },
+            onUnavailable = viewModel::photoUnavailable,
+        )
+        val photos = viewModel.photos
         AddToLibrarySheet(
             title = item.title,
             posterUrl = item.posterUrl,
             state = sheet,
             seasons = viewModel.seasons,
             seasonsLoading = viewModel.seasonsLoading,
-            onEdit = viewModel::editAddSheet,
-            onSave = { viewModel.saveToLibrary() },
-            onCancel = viewModel::cancelAddSheet,
+            actions = AddSheetActions(
+                onEdit = viewModel::editAddSheet,
+                onRetryReleases = { viewModel.retryReleases() },
+                onSave = { viewModel.saveToLibrary() },
+                onCancel = viewModel::cancelAddSheet,
+                onTakePhoto = photoActions.take,
+                onChoosePhoto = photoActions.choose,
+                onRemovePhoto = viewModel::removePhoto,
+            ),
+            photos = FillInPhotosUi(
+                thumbnails = photos.photos.mapValues { (_, photo) -> photo.thumbnail?.asImageBitmap() },
+                preparing = photos.preparing,
+                error = photos.error,
+                backCheck = photos.backCheck,
+                ready = photos.fillIn != null,
+            ),
+            tagLabels = viewModel.tagLabels,
         )
+    }
+
+    // The scan's barcode is gone: tell us about the disc, over this title (agreed with iOS CLI-33).
+    if (barcodeViewModel == null) return
+    viewModel.discFormFor?.let { upc ->
+        LaunchedEffect(upc) {
+            barcodeViewModel.openForm(upc, viewModel.flyksId)
+            viewModel.discFormOpened()
+        }
+    }
+    BarcodeFlowSheet(barcodeViewModel) { accepted ->
+        if (accepted.item.flyksId == viewModel.flyksId) viewModel.addScanned(accepted.scan) else onOpenScanned(accepted.item)
     }
 }
 

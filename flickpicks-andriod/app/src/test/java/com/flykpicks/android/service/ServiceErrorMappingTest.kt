@@ -2,6 +2,8 @@ package com.flykpicks.android.service
 
 import com.flykpicks.android.api.ApiError
 import com.flykpicks.android.api.endpoints.BarcodeSubmission
+import com.flykpicks.android.model.enums.ItemCondition
+import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MembershipTier
 import com.flykpicks.android.model.profile.MFAError
 import com.flykpicks.android.model.profile.MFAMethod
@@ -183,6 +185,33 @@ class ServiceErrorMappingTest {
         // A bad payload is the app's fault, not the user's details: not "no match".
         server.enqueue(json("""{"code":"invalid_request","message":"title is required"}""", 400))
         assertTrue(failure { barcode.submitUnknownTitle(submission, SubmissionPhotos.NONE) } is ApiError.Http)
+    }
+
+    /** CLI-62: EP-039's refusals of a scan's barcode or a picked release, in the app's words. */
+    @Test
+    fun libraryAdd_mapsTheRefusalsOfABarcodeOrRelease() {
+        val library = LibraryService(net.api(), net.genres)
+        val add: suspend () -> Unit = { library.addMediaItem("heat", MediaFormat.DVD, ItemCondition.UNKNOWN, upc = "012569593466") }
+        server.enqueue(json("""{"code":"photo_required","message":"Photos needed"}""", 400))
+        assertEquals(LibraryAddError.FormatNeedsPhotos, failure(add))
+        server.enqueue(json("""{"code":"barcode_not_on_file","message":"Gone"}""", 422))
+        assertEquals(LibraryAddError.BarcodeNotOnFile, failure(add))
+        server.enqueue(json("""{"code":"release_not_for_title","message":"Moved"}""", 422))
+        assertEquals(LibraryAddError.ReleaseNotForTitle, failure(add))
+        // Only an add that sent photos can have them refused.
+        server.enqueue(status(413))
+        assertTrue(failure(add) is ApiError.Http)
+        assertEquals(
+            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"UNKNOWN","selectAllSeasons":false,"upc":"012569593466"}""",
+            server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8(),
+        )
+    }
+
+    @Test
+    fun titleReleases_areNoneForATitleTheCatalogDoesntHold() {
+        server.enqueue(status(404))
+        assertEquals(emptyList<Any>(), runBlocking { BarcodeService(net.api(), net.genres).titleReleases("gone") })
+        assertEquals("/base/v1/media/gone/releases", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
     }
 
     @Test

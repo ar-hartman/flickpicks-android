@@ -26,8 +26,8 @@ import com.flykpicks.android.ui.theme.FlykPicksTheme
  * number of them can be picked. The answer is sent as `alsoIncludes`: the picks for "Yes", `[]`
  * for "No".
  *
- * The question waits for a real main format. A main of null (none picked, or "Not sure" once
- * CLI-57 adds it) hides it and resets it to No.
+ * The question waits for a real main format. A main of null (none picked) or "Not sure" hides
+ * it and resets it to No.
  */
 @Immutable
 data class CaseAnswer(
@@ -39,17 +39,20 @@ data class CaseAnswer(
     /** "Yes" with nothing picked holds Save, with [HOLD_HINT]. */
     val isComplete: Boolean get() = !hasMore || picked.isNotEmpty()
 
-    /** What is sent as `alsoIncludes` with [main], in tier order. Empty for "No" and for no real main. */
+    /**
+     * What is sent as `alsoIncludes` with [main], in tier order. Empty for "No" and for no real
+     * main: "Not sure" has no list (`[]`, as iOS sends it).
+     */
     fun alsoIncludes(main: MediaFormat?): List<MediaFormat> =
-        if (main == null || !hasMore) emptyList() else inTierOrder(picked - main)
+        if (main == null || !main.isKnown || !hasMore) emptyList() else inTierOrder(picked - main)
 
     /** No forgets the picks, so a later Yes starts with none. */
     fun answering(yes: Boolean): CaseAnswer = if (yes) copy(hasMore = true) else CaseAnswer()
 
     fun toggling(format: MediaFormat): CaseAnswer = copy(picked = if (format in picked) picked - format else picked + format)
 
-    /** A new main format leaves the picks; no real main resets the answer to No. */
-    fun withMain(main: MediaFormat?): CaseAnswer = if (main == null) CaseAnswer() else copy(picked = picked - main)
+    /** A new main format leaves the picks; no real main ("Not sure" or none) resets the answer to No. */
+    fun withMain(main: MediaFormat?): CaseAnswer = if (main == null || !main.isKnown) CaseAnswer() else copy(picked = picked - main)
 
     companion object {
         const val QUESTION = "Anything else in the case?"
@@ -58,8 +61,10 @@ data class CaseAnswer(
         const val HOLD_HINT = "Choose what else is in the case, or answer No."
 
         /** A copy's list as the edit sheet opens on it: Yes and its chips when it has one, else No. */
-        fun of(alsoIncludes: Collection<MediaFormat>): CaseAnswer =
-            if (alsoIncludes.isEmpty()) CaseAnswer() else CaseAnswer(hasMore = true, picked = alsoIncludes.toSet())
+        fun of(alsoIncludes: Collection<MediaFormat>): CaseAnswer {
+            val known = alsoIncludes.filterTo(LinkedHashSet()) { it.isKnown }
+            return if (known.isEmpty()) CaseAnswer() else CaseAnswer(hasMore = true, picked = known)
+        }
     }
 }
 
@@ -72,16 +77,17 @@ data class CaseAnswer(
  * server data, where the main format is the highest tier already.
  */
 fun caseFormatsText(main: MediaFormat?, alsoIncludes: Collection<MediaFormat>): String =
-    if (main == null) NOT_SURE_FORMAT else inTierOrder(alsoIncludes.toSet() + main).joinToString(" + ") { it.displayName }
+    if (main == null || !main.isKnown) {
+        NOT_SURE_FORMAT
+    } else {
+        inTierOrder(alsoIncludes.filter { it.isKnown }.toSet() + main).joinToString(" + ") { it.displayName }
+    }
 
-/**
- * A library copy's case as one line. Named from [LibraryItemImpl.formatRaw], so a copy whose
- * format is `UNKNOWN` reads "Not sure" rather than the app's fallback format (CLI-57).
- */
-val LibraryItemImpl.caseText: String get() = caseFormatsText(MediaFormat.fromRaw(formatRaw), alsoIncludes)
+/** A library copy's case as one line; a copy whose format is `UNKNOWN` reads "Not sure" (CLI-57). */
+val LibraryItemImpl.caseText: String get() = caseFormatsText(format, alsoIncludes)
 
 /** A format nobody has named (`UNKNOWN`), as the app shows it. */
-const val NOT_SURE_FORMAT = "Not sure"
+val NOT_SURE_FORMAT = MediaFormat.UNKNOWN.displayName
 
 /**
  * "Anything else in the case?" under a format menu: the No | Yes control and, for "Yes", a chip
@@ -96,7 +102,7 @@ fun CaseFormatsQuestion(
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (main == null) return
+    if (main == null || !main.isKnown) return
     Column(modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { FormLabel(CaseAnswer.QUESTION) }
@@ -111,7 +117,7 @@ fun CaseFormatsQuestion(
         }
         if (answer.hasMore) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MediaFormat.entries.filter { it != main }.forEach { format ->
+                MediaFormat.known.filter { it != main }.forEach { format ->
                     TagChip(format.displayName, isSelected = format in answer.picked, enabled = enabled) { onChange(answer.toggling(format)) }
                 }
             }
