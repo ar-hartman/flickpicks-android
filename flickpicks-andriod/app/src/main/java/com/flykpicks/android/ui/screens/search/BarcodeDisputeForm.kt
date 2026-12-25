@@ -87,7 +87,11 @@ data class BarcodeDisputeForm(
 
     val hasChanges: Boolean get() = fields != start
 
-    val canSend: Boolean get() = hasChanges && isDiscCountValid && isSeasonsValid
+    /**
+     * Send waits for a valid form that would send something. An edit the server keeps
+     * anyway (a blank Discs, a title typed back to the release's) leaves it off, as on iOS.
+     */
+    val canSend: Boolean get() = hasChanges && isDiscCountValid && isSeasonsValid && request() != null
 
     fun edit(change: (DisputeFields) -> DisputeFields): BarcodeDisputeForm {
         val next = change(fields)

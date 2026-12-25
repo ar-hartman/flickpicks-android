@@ -109,8 +109,9 @@ fun LibraryItemDetailScreen(
 }
 
 /**
- * A copy's edit sheet, and the dispute form a scanned copy's sheet opens in its place (CLI-60).
- * The title and season screens both show them.
+ * A copy's edit sheet, and the dispute form a scanned copy's sheet opens in its place (CLI-60);
+ * the form's Back returns to the sheet, as iOS's pushed form does. The title and season screens
+ * both show them.
  */
 @Composable
 internal fun LibraryCopySheets(viewModel: LibraryItemDetailViewModel) {
@@ -129,7 +130,7 @@ internal fun LibraryCopySheets(viewModel: LibraryItemDetailViewModel) {
     viewModel.dispute.ui()?.let { form ->
         GroupedSheet(isBusy = form.isSending, onDismiss = viewModel::cancelDispute) {
             Box(Modifier.padding(horizontal = 8.dp)) {
-                SheetTopBar("Report a Problem", viewModel::cancelDispute, enabled = !form.isSending)
+                SheetTopBar("Report a Problem", viewModel::cancelDispute, enabled = !form.isSending, cancelLabel = "Back")
             }
             BarcodeDisputeFormContent(form, viewModel.dispute.actions(onSend = { viewModel.sendDispute() }))
         }

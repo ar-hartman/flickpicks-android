@@ -1006,16 +1006,17 @@ class BarcodeScanViewModelTest {
     }
 
     @Test
-    fun aFormThatChangesNothingTheServerKeeps_sendsNothing() {
+    fun aFormThatChangesNothingTheServerKeeps_keepsSendOff() {
         scanFound()
         vm.startDispute().await()
 
-        // The type is only a hint for a changed title.
+        // The type is only a hint for a changed title: the form changed, the report didn't.
         vm.dispute.edit { it.copy(mediaType = SubmissionMediaType.TV) }
-        assertTrue(vm.dispute.canSend)
+        assertTrue(vm.dispute.form!!.hasChanges)
+        assertFalse(vm.dispute.canSend)
         assertNull(vm.sendDispute())
 
-        assertEquals("Nothing has changed. Change the details that are wrong, then send your report.", vm.dispute.error)
+        assertNull(vm.dispute.error)
         assertTrue(routes.requestsTo(DISPUTES_PATH).isEmpty())
     }
 

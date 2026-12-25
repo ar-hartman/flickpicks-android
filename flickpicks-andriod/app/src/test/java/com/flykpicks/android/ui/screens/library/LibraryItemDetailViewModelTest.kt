@@ -745,6 +745,30 @@ class LibraryItemDetailViewModelTest {
     }
 
     @Test
+    fun backOnTheForm_returnsToTheEditSheetAsItWas() {
+        loadLibrary(heatJson(scannedHeat))
+        val vm = viewModel("heat")
+        routes.on(heatReleasesPath, json(heatReleaseJson()))
+
+        vm.startEditing(copy("heat-scan"))
+        vm.selectCondition(ItemCondition.VERY_GOOD)
+        vm.startDispute().await()
+        vm.dispute.edit { it.copy(studioLabel = "Criterion") }
+        vm.cancelDispute()
+
+        // iOS pushes the form on the sheet, so its Back lands there again.
+        assertNull(vm.dispute.form)
+        val sheet = checkNotNull(vm.edit).sheet
+        assertEquals("heat-scan", vm.edit!!.itemId)
+        assertEquals("the sheet keeps what was changed on it", ItemCondition.VERY_GOOD, sheet.condition)
+        assertEquals(false, sheet.scanned?.isPreparingDispute)
+
+        vm.cancelEdit()
+        vm.cancelDispute()
+        assertNull("Back returns to the sheet once", vm.edit)
+    }
+
+    @Test
     fun aCopyItsReportMoved_usesItsOwnValues_andTheReportsBarcode() {
         loadLibrary(heatJson(scannedHeat.copy(openDispute = reportJson)))
         val vm = viewModel("heat")
@@ -796,6 +820,9 @@ class LibraryItemDetailViewModelTest {
         eventually { store.state.value.item("heat-scan")?.openDispute != null }
         assertEquals("the title's own read counts a view, so it isn't used", 1, routes.requestsTo(libraryTitlePath("heat")).size)
         assertNull(vm.dispute.form)
+        assertNull("the edit sheet closes with the form, as on iOS", vm.edit)
+        vm.cancelDispute()
+        assertNull("a filed report leaves no sheet to go back to", vm.edit)
     }
 
     @Test

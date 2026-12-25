@@ -270,6 +270,9 @@ class LibraryItemDetailViewModel @Inject constructor(
 
     // MARK: Dispute
 
+    /** The edit sheet the open dispute form came from; Back returns to it as it was (iOS pushes the form on it). */
+    private var disputedFrom: LibraryItemEdit? = null
+
     /**
      * "Something wrong with these details?" or "Change Your Report" on a scanned copy's sheet:
      * finds the copy's release and opens the dispute form on it in place of the sheet. A copy
@@ -285,7 +288,9 @@ class LibraryItemDetailViewModel @Inject constructor(
         return viewModelScope.launch {
             try {
                 val release = barcodeService.disputedRelease(copy)
+                val sheet = edit?.takeIf { it.itemId == editing.itemId } ?: return@launch
                 dispute.open(release, copy.openDispute)
+                disputedFrom = sheet.copy(sheet = sheet.sheet.copy(scanned = sheet.sheet.scanned?.copy(isPreparingDispute = false)))
                 closeSheet(editing.itemId)
             } catch (e: CancellationException) {
                 throw e
@@ -297,15 +302,22 @@ class LibraryItemDetailViewModel @Inject constructor(
         }
     }
 
-    fun cancelDispute() = dispute.close()
+    /** Back (or Cancel) on the form: the edit sheet again, with what was changed on it, while its copy is still held. */
+    fun cancelDispute() {
+        dispute.close()
+        val from = disputedFrom ?: return
+        disputedFrom = null
+        if (edit == null && store.state.value.item(from.itemId) != null) edit = from
+    }
 
     /**
-     * "Send Report". Once filed: a thank-you toast, and the library read again in full, for the
-     * copy's `openDispute` and, after a title dispute, the copies the server moved. The full read,
-     * not this title's: that one counts as a view of the title (DEC-19). A title left with no
-     * copy closes its screens.
+     * "Send Report". Once filed, the form and its edit sheet both close (as on iOS); a thank-you
+     * toast on the title screen, and the library read again in full, for the copy's `openDispute`
+     * and, after a title dispute, the copies the server moved. The full read, not this title's:
+     * that one counts as a view of the title (DEC-19). A title left with no copy closes its screens.
      */
     fun sendDispute(): Job? = dispute.send {
+        disputedFrom = null
         toastStore.show(REPORT_FILED)
         viewModelScope.launch { store.load() }
     }

@@ -111,17 +111,13 @@ class BarcodeDisputeEditor(
     }
 
     /**
-     * "Send Report". [onFiled] gets the report the server stored, and the form closes. A form
-     * that differs from the release in nothing sends nothing and says so, as the server would.
+     * "Send Report". [onFiled] gets the report the server stored, and the form closes. Send is
+     * off while the form differs from the release in nothing ([BarcodeDisputeForm.canSend]).
      */
     fun send(onFiled: (BarcodeDisputeDTO) -> Unit): Job? {
         val current = form ?: return null
         if (!canSend) return null
-        val request = current.request()
-        if (request == null) {
-            error = BarcodeDisputeError.NoChange.userMessage
-            return null
-        }
+        val request = current.request() ?: return null
         error = null
         isSending = true
         return scope.launch {

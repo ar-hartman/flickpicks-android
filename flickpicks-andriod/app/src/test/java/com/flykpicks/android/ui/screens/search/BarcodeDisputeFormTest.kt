@@ -168,8 +168,12 @@ class BarcodeDisputeFormTest {
 
     @Test
     fun editionText_isComparedTrimmed_withSpacesCollapsed() {
-        assertNull(BarcodeDisputeForm.open(peaks).edit { it.copy(editionName = " The  Entire Mystery ") }.request())
-        assertEquals("Criterion", BarcodeDisputeForm.open(peaks).edit { it.copy(studioLabel = " Criterion ") }.request()!!.studioLabel)
+        val respaced = BarcodeDisputeForm.open(peaks).edit { it.copy(editionName = " The  Entire Mystery ") }
+        assertNull(respaced.request())
+        assertFalse(respaced.canSend)
+        val relabelled = BarcodeDisputeForm.open(peaks).edit { it.copy(studioLabel = " Criterion ") }
+        assertTrue(relabelled.canSend)
+        assertEquals("Criterion", relabelled.request()!!.studioLabel)
     }
 
     @Test
@@ -177,6 +181,7 @@ class BarcodeDisputeFormTest {
         val cleared = BarcodeDisputeForm.open(peaks).edit { it.copy(discCount = "") }
         assertTrue(cleared.hasChanges)
         assertNull("the server takes only 1 to 999", cleared.request())
+        assertFalse("an edit that sends nothing leaves Send off, as on iOS", cleared.canSend)
 
         val zero = BarcodeDisputeForm.open(peaks).edit { it.copy(discCount = "0") }
         assertFalse(zero.isDiscCountValid)
