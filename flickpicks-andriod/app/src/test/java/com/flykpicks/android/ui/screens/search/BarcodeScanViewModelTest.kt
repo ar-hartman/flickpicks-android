@@ -273,7 +273,7 @@ class BarcodeScanViewModelTest {
         assertTrue(submission.contentType.orEmpty(), submission.contentType.orEmpty().startsWith("application/json"))
         assertNull("the JSON part is a field, not a file", submission.fileName)
         assertEquals(
-            """{"upc":"$UPC","title":"Heat","mediaType":"movie","year":1995,"format":"DVD","editionName":"Director’s Cut","editionTags":["DIRECTORS_CUT"]}""",
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","year":1995,"format":"DVD","alsoIncludes":[],"editionName":"Director’s Cut","editionTags":["DIRECTORS_CUT"]}""",
             submission.text,
         )
         assertEquals("image/jpeg", parts.getValue("front").contentType)
@@ -292,7 +292,26 @@ class BarcodeScanViewModelTest {
         vm.submit().await()
 
         assertEquals(
-            """{"upc":"$UPC","title":"Twin Peaks","mediaType":"tv","season":2,"format":"BLURAY"}""",
+            """{"upc":"$UPC","title":"Twin Peaks","mediaType":"tv","season":2,"format":"BLURAY","alsoIncludes":[]}""",
+            partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
+        )
+    }
+
+    /** CLI-61: the first submitter's answer to "Anything else in the case?" goes with the format. */
+    @Test
+    fun theCasesOtherFormats_areSent_andAYesWithNonePickedHoldsTheForm() {
+        scanUnknown()
+        routes.on(SUBMIT_PATH, json("""{"item":$heat}"""))
+        vm.editForm { it.copy(title = "Heat").withFormat(MediaFormat.UHD_4K).copy(case = CaseAnswer().answering(true)) }
+        attachCasePhotos()
+        assertFalse(vm.canSubmit)
+
+        vm.editForm { it.copy(case = it.case.toggling(MediaFormat.BLURAY)) }
+        assertTrue(vm.canSubmit)
+        vm.submit().await()
+
+        assertEquals(
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"FOUR_K_ULTRA_HD","alsoIncludes":["BLURAY"]}""",
             partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
         )
     }
@@ -308,7 +327,7 @@ class BarcodeScanViewModelTest {
         vm.submit().await()
 
         assertEquals(
-            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"BLURAY","studioLabel":"Arrow Video","discCount":1}""",
+            """{"upc":"$UPC","title":"Heat","mediaType":"movie","format":"BLURAY","alsoIncludes":[],"studioLabel":"Arrow Video","discCount":1}""",
             partsOf(routes.requestsTo(SUBMIT_PATH).single()).getValue("submission").text,
         )
     }

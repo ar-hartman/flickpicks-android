@@ -37,6 +37,8 @@ import com.flykpicks.android.testing.twinPeaksJson
 import com.flykpicks.android.ui.components.ToastMessage
 import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.ui.navigation.NavRoutes
+import com.flykpicks.android.ui.screens.search.CaseAnswer
+import com.flykpicks.android.ui.screens.search.caseText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -331,7 +333,7 @@ class LibraryItemDetailViewModelTest {
 
         assertNull("the sheet closes once the change is saved", vm.edit)
         assertEquals(
-            """{"mediaInventoryItemID":"heat-dvd","format":"BLURAY","condition":"VERY_GOOD"}""",
+            """{"mediaInventoryItemID":"heat-dvd","format":"BLURAY","condition":"VERY_GOOD","alsoIncludes":[]}""",
             routes.bodyOf(LIBRARY_UPDATE_PATH),
         )
         assertEquals(ItemCondition.VERY_GOOD, copy("heat-dvd").condition)
@@ -361,12 +363,76 @@ class LibraryItemDetailViewModelTest {
 
         assertEquals(
             listOf(
-                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"UNKNOWN"}""",
-                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"GOOD"}""",
+                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"UNKNOWN","alsoIncludes":[]}""",
+                """{"mediaInventoryItemID":"heat-dvd","format":"VHS","condition":"GOOD","alsoIncludes":[]}""",
             ),
             routes.requestsTo(LIBRARY_UPDATE_PATH).map { it.body!!.utf8() },
         )
         assertEquals(ItemCondition.GOOD, copy("heat-dvd").condition)
+    }
+
+    /**
+     * CLI-61 (iOS CLI-32's rules): a copy added by hand opens on its case, and every save sends
+     * the answer, `[]` for No, so the list is never kept by leaving it out.
+     */
+    @Test
+    fun aManualCopysCase_opensOnItsList_andEverySaveSendsTheAnswer() {
+        val combo = HEAT_DVD.copy(format = "FOUR_K_ULTRA_HD", alsoIncludes = """["BLURAY","DIGITAL"]""")
+        loadLibrary(heatJson(combo, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(
+            LIBRARY_UPDATE_PATH,
+            json(heatChangedJson(combo.copy(condition = "VERY_GOOD"), HEAT_BLURAY)),
+            json(heatChangedJson(combo.copy(condition = "VERY_GOOD", alsoIncludes = "[]"), HEAT_BLURAY)),
+        )
+
+        assertEquals("4K UHD + Blu-Ray + Digital", copy("heat-dvd").caseText)
+        vm.startEditing(copy("heat-dvd"))
+        assertEquals(CaseAnswer(hasMore = true, picked = setOf(MediaFormat.BLURAY, MediaFormat.DIGITAL)), vm.edit!!.sheet.case)
+        assertFalse(vm.edit!!.sheet.hasChanges)
+        vm.selectCondition(ItemCondition.VERY_GOOD)
+        vm.saveEdit().await()
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.answerCase(vm.edit!!.sheet.case.answering(false))
+        assertTrue("No is a change", vm.edit!!.sheet.hasChanges)
+        vm.saveEdit().await()
+
+        assertEquals(
+            listOf(
+                """{"mediaInventoryItemID":"heat-dvd","format":"FOUR_K_ULTRA_HD","condition":"VERY_GOOD","alsoIncludes":["BLURAY","DIGITAL"]}""",
+                """{"mediaInventoryItemID":"heat-dvd","format":"FOUR_K_ULTRA_HD","condition":"VERY_GOOD","alsoIncludes":[]}""",
+            ),
+            routes.requestsTo(LIBRARY_UPDATE_PATH).map { it.body!!.utf8() },
+        )
+        assertEquals("4K UHD", copy("heat-dvd").caseText)
+    }
+
+    /** CLI-61: "Yes" with nothing picked holds Save until a format is picked or No is answered. */
+    @Test
+    fun aYesWithNothingPicked_holdsTheSave() {
+        loadLibrary()
+        val vm = viewModel("heat")
+        vm.startEditing(copy("heat-dvd"))
+        vm.answerCase(CaseAnswer().answering(true))
+        assertFalse(vm.edit!!.sheet.canSave)
+        vm.saveEdit().await()
+        assertEquals(0, routes.requestsTo(LIBRARY_UPDATE_PATH).size)
+
+        vm.answerCase(vm.edit!!.sheet.case.toggling(MediaFormat.DIGITAL))
+        assertTrue(vm.edit!!.sheet.canSave)
+    }
+
+    /** CLI-61: a new format drops itself from the case. */
+    @Test
+    fun anEditsNewFormat_isDroppedFromTheCase() {
+        val combo = HEAT_DVD.copy(alsoIncludes = """["DIGITAL","BLURAY"]""")
+        loadLibrary(heatJson(combo, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        vm.startEditing(copy("heat-dvd"))
+        vm.selectFormat(MediaFormat.BLURAY)
+        assertEquals(setOf(MediaFormat.DIGITAL), vm.edit!!.sheet.case.picked)
+        assertEquals(listOf(MediaFormat.DIGITAL), vm.edit!!.sheet.alsoIncludes)
     }
 
     @Test

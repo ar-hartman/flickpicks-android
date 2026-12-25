@@ -26,6 +26,7 @@ import com.flykpicks.android.ui.components.ScannedCopyDetails
 import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.ui.navigation.NavRoutes
 import com.flykpicks.android.ui.screens.search.BarcodeDisputeEditor
+import com.flykpicks.android.ui.screens.search.CaseAnswer
 import com.flykpicks.android.ui.screens.search.caseFormatsText
 import com.flykpicks.android.ui.screens.search.disputedRelease
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -197,7 +198,10 @@ class LibraryItemDetailViewModel @Inject constructor(
     ) {
         edit = LibraryItemEdit(
             itemId = copy.id,
-            sheet = EditLibraryItemState(title, posterUrl, copy.format, copy.condition, canRemove = canRemove, scanned = scannedDetails(copy)),
+            sheet = EditLibraryItemState(
+                title, posterUrl, copy.format, copy.condition,
+                currentAlsoIncludes = copy.alsoIncludes, canRemove = canRemove, scanned = scannedDetails(copy),
+            ),
             copy = copy,
         )
         // The edition's tags are named from EP-093's list, loaded once per run.
@@ -221,7 +225,10 @@ class LibraryItemDetailViewModel @Inject constructor(
         )
     }
 
-    fun selectFormat(format: MediaFormat) = updateSheet { it.copy(format = format) }
+    fun selectFormat(format: MediaFormat) = updateSheet { it.withFormat(format) }
+
+    /** "Anything else in the case?" on a copy added by hand (LIB-11, CLI-61). */
+    fun answerCase(answer: CaseAnswer) = updateSheet { it.copy(case = answer) }
 
     fun selectCondition(condition: ItemCondition) = updateSheet { it.copy(condition = condition) }
 
@@ -231,12 +238,12 @@ class LibraryItemDetailViewModel @Inject constructor(
 
     fun saveEdit(): Job = viewModelScope.launch {
         val editing = edit ?: return@launch
-        if (editing.sheet.isBusy || !editing.sheet.hasChanges) return@launch
+        if (!editing.sheet.canSave) return@launch
         updateSheet(editing.itemId) { it.copy(isSaving = true, errorMessage = null) }
         // A scanned copy's format can't change, so it goes back as the server gave it.
         val formatRaw = editing.copy?.takeIf { editing.sheet.scanned != null }?.formatRaw ?: editing.sheet.format.raw
         try {
-            store.updateItem(editing.itemId, editing.sheet.format, editing.sheet.condition, formatRaw)
+            store.updateItem(editing.itemId, editing.sheet.format, editing.sheet.condition, formatRaw, editing.sheet.alsoIncludes)
             closeSheet(editing.itemId)
         } catch (e: CancellationException) {
             throw e

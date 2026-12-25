@@ -60,6 +60,7 @@ import com.flykpicks.android.ui.components.TopBandWithBack
 import com.flykpicks.android.ui.components.rememberSecondsUntil
 import com.flykpicks.android.ui.screens.search.BarcodeDisputeFormContent
 import com.flykpicks.android.ui.screens.search.actions
+import com.flykpicks.android.ui.screens.search.caseText
 import com.flykpicks.android.ui.screens.search.ui
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
@@ -122,6 +123,7 @@ internal fun LibraryCopySheets(viewModel: LibraryItemDetailViewModel) {
             onCancel = viewModel::cancelEdit,
             onRemove = { viewModel.removeEdited() },
             onDispute = { viewModel.startDispute() },
+            onCaseChange = viewModel::answerCase,
         )
     }
     viewModel.dispute.ui()?.let { form ->
@@ -258,7 +260,8 @@ private fun CopyRow(copy: LibraryItemImpl, onEdit: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(copy.format.displayName, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+            // The case's formats together, e.g. "4K UHD + Blu-Ray" (DEC-34).
+            Text(copy.caseText, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
             Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.55f))
             // The user's own report of the copy's release (LIB-09); nobody else sees it.
             if (copy.openDispute != null) {
@@ -333,7 +336,7 @@ private fun SeasonsSection(
                     ) {
                         Icon(Icons.Outlined.AddCircleOutline, contentDescription = null, tint = FlykColors.Brass, modifier = Modifier.size(15.dp))
                         Text(
-                            "Add All Seasons — ${copy.format.displayName}",
+                            "Add All Seasons — ${copy.caseText}",
                             style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold),
                             color = FlykColors.Brass,
                         )

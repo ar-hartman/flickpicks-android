@@ -102,6 +102,8 @@ data class UnknownTitleForm(
     /** Digits only; sent for a series alone. */
     val season: String = "",
     val format: MediaFormat = MediaFormat.BLURAY,
+    /** "Anything else in the case?" for [format] (DEC-34, LIB-11). */
+    val case: CaseAnswer = CaseAnswer(),
     /** As printed on the case. */
     val editionName: String = "",
     /** `EditionTag` names, in the order they were picked. */
@@ -121,7 +123,11 @@ data class UnknownTitleForm(
     /** More than one disc needs a photo of them all (DEC-45). */
     val needsDiscsPhoto: Boolean get() = (discCount.toIntOrNull() ?: 1) > 1
 
-    val canSubmit: Boolean get() = title.isNotBlank() && isDiscCountValid
+    /** A "Yes" with no other format picked holds it, as in the add sheet. */
+    val canSubmit: Boolean get() = title.isNotBlank() && isDiscCountValid && case.isComplete
+
+    /** A new format keeps the case's answer, less the format itself. */
+    fun withFormat(format: MediaFormat): UnknownTitleForm = copy(format = format, case = case.withMain(format))
 
     /** The photos this form needs. */
     val requiredPhotos: List<DiscPhotoKind>
@@ -134,6 +140,7 @@ data class UnknownTitleForm(
         year = year.toIntOrNull(),
         season = if (mediaType == SubmissionMediaType.TV) season.toIntOrNull() else null,
         format = format.raw,
+        alsoIncludes = case.alsoIncludes(format).map { it.raw },
         editionName = editionName.collapsedSpaces().ifEmpty { null },
         editionTags = editionTags.toList().ifEmpty { null },
         studioLabel = studioLabel.collapsedSpaces().ifEmpty { null },

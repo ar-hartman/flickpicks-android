@@ -168,6 +168,8 @@ class SearchItemDetailViewModel @Inject constructor(
                     request.condition,
                     ownedSeasons = request.seasons,
                     selectAllSeasons = request.seasons == null,
+                    // The sheet always asks "Anything else in the case?", so No goes as [] (iOS CLI-32).
+                    alsoIncludes = request.alsoIncludes,
                 )
                 request.seasons?.let(added::addAll)
             } catch (e: CancellationException) {

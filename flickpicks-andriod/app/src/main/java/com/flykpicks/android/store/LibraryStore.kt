@@ -163,11 +163,20 @@ class LibraryStore @Inject constructor(
     }
 
     /**
-     * Shows the new format and condition at once; a failure puts the old ones back. [formatRaw]
-     * is the format as sent, for a scanned copy whose format goes back as the server gave it.
+     * Shows the new format, case and condition at once; a failure puts the old ones back.
+     * [formatRaw] is the format as sent, for a scanned copy whose format goes back as the server
+     * gave it. [alsoIncludes] null keeps the copy's other formats (LIB-11).
      */
-    suspend fun updateItem(itemId: String, format: MediaFormat, condition: ItemCondition, formatRaw: String = format.raw) {
-        mutate(PendingEdit.Update(itemId, format, condition)) { libraryService.updateItem(itemId, format, condition, formatRaw) }
+    suspend fun updateItem(
+        itemId: String,
+        format: MediaFormat,
+        condition: ItemCondition,
+        formatRaw: String = format.raw,
+        alsoIncludes: List<MediaFormat>? = null,
+    ) {
+        mutate(PendingEdit.Update(itemId, format, condition, formatRaw, alsoIncludes)) {
+            libraryService.updateItem(itemId, format, condition, formatRaw, alsoIncludes)
+        }
     }
 
     /**
@@ -200,8 +209,9 @@ class LibraryStore @Inject constructor(
         condition: ItemCondition,
         ownedSeasons: List<Int>? = null,
         selectAllSeasons: Boolean = true,
+        alsoIncludes: List<MediaFormat>? = null,
     ) {
-        mutate(edit = null) { libraryService.addMediaItem(item.flyksId, format, condition, ownedSeasons, selectAllSeasons) }
+        mutate(edit = null) { libraryService.addMediaItem(item.flyksId, format, condition, ownedSeasons, selectAllSeasons, alsoIncludes) }
     }
 
     /**
@@ -301,9 +311,22 @@ class LibraryStore @Inject constructor(
             override fun applyTo(items: List<LibraryItemImpl>) = items.filterNot { it.id == itemId }
         }
 
-        data class Update(val itemId: String, val format: MediaFormat, val condition: ItemCondition) : PendingEdit {
+        /**
+         * The copy as sent: [formatRaw] too, since the copy's rows name its case from it. Null
+         * [alsoIncludes] leaves the copy's other formats as they are.
+         */
+        data class Update(
+            val itemId: String,
+            val format: MediaFormat,
+            val condition: ItemCondition,
+            val formatRaw: String = format.raw,
+            val alsoIncludes: List<MediaFormat>? = null,
+        ) : PendingEdit {
             override fun applyTo(items: List<LibraryItemImpl>) =
-                items.map { if (it.id == itemId) it.copy(format = format, condition = condition) else it }
+                items.map {
+                    if (it.id != itemId) it
+                    else it.copy(format = format, formatRaw = formatRaw, condition = condition, alsoIncludes = alsoIncludes ?: it.alsoIncludes)
+                }
         }
     }
 

@@ -64,6 +64,12 @@ data class AddMediaItemToLibraryPayload(
     val condition: String,
     val ownedSeasons: List<Int>? = null,
     val selectAllSeasons: Boolean = true,
+    /**
+     * `MediaFormat.raw` values: the case's other formats, from "Anything else in the case?"
+     * (LIB-11, DEC-34). Null or empty: nothing else is in the case. Never `UNKNOWN`, and none
+     * with an `UNKNOWN` [format] (`400 invalid_format`).
+     */
+    val alsoIncludes: List<String>? = null,
 )
 
 /** [mediaInventoryItemID] is the per-unit id, not the catalog title id. */
@@ -75,6 +81,11 @@ data class UpdateInventoryItemPayload(
     val mediaInventoryItemID: String,
     val format: String,
     val condition: String,
+    /**
+     * The case's other formats (LIB-11). Null leaves it out, which keeps the copy's; `[]` clears
+     * it. Always null on a scanned copy: a different list there is `400 scanned_copy_locked`.
+     */
+    val alsoIncludes: List<String>? = null,
 )
 
 /**

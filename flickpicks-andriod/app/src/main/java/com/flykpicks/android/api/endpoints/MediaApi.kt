@@ -154,6 +154,11 @@ data class BarcodeSubmission(
     val season: Int? = null,
     /** `MediaFormat.raw`. */
     val format: String? = null,
+    /**
+     * `MediaFormat.raw` values: the case's other formats, from "Anything else in the case?"
+     * (LIB-11). Left out with no [format]; `[]` for "No".
+     */
+    val alsoIncludes: List<String>? = null,
     /** As printed on the case; free text, at most 120 characters. */
     val editionName: String? = null,
     /** `EditionTag` names from EP-093; null when none is picked. */

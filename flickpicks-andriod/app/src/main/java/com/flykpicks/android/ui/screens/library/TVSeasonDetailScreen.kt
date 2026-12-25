@@ -50,6 +50,7 @@ import com.flykpicks.android.ui.components.GroupedCard
 import com.flykpicks.android.ui.components.GroupedDivider
 import com.flykpicks.android.ui.components.TopBandDefaults
 import com.flykpicks.android.ui.components.TopBandWithBack
+import com.flykpicks.android.ui.screens.search.caseText
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
@@ -241,7 +242,8 @@ private fun SeasonCopyRow(copy: LibraryItemImpl, note: String?, actions: @Compos
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(copy.format.displayName, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+            // The case's formats together, e.g. "4K UHD + Blu-Ray" (DEC-34).
+            Text(copy.caseText, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
             Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
             if (note != null) {
                 Text(note, style = FlykType.Caption.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass.copy(alpha = 0.8f))

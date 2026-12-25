@@ -342,7 +342,7 @@ class SearchItemDetailViewModelTest {
         vm.save()
 
         assertEquals(
-            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"UNKNOWN","selectAllSeasons":true}""",
+            """{"mediaItemFlyksID":"heat","format":"DVD","condition":"UNKNOWN","selectAllSeasons":true,"alsoIncludes":[]}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
         assertEquals(FlykSource.LIBRARY_DETAIL, routes.requestsTo(LIBRARY_ADD_PATH).single().headers[FlykSource.HEADER])
@@ -359,7 +359,7 @@ class SearchItemDetailViewModelTest {
         vm.save()
 
         assertEquals(
-            """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","selectAllSeasons":true}""",
+            """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","selectAllSeasons":true,"alsoIncludes":[]}""",
             routes.bodyOf(LIBRARY_ADD_PATH),
         )
         assertNull(vm.addSheet)
@@ -378,8 +378,8 @@ class SearchItemDetailViewModelTest {
 
         assertEquals(
             listOf(
-                """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","ownedSeasons":[1,3],"selectAllSeasons":false}""",
-                """{"mediaItemFlyksID":"peaks","format":"DVD","condition":"GOOD","ownedSeasons":[2],"selectAllSeasons":false}""",
+                """{"mediaItemFlyksID":"peaks","format":"BLURAY","condition":"UNKNOWN","ownedSeasons":[1,3],"selectAllSeasons":false,"alsoIncludes":[]}""",
+                """{"mediaItemFlyksID":"peaks","format":"DVD","condition":"GOOD","ownedSeasons":[2],"selectAllSeasons":false,"alsoIncludes":[]}""",
             ),
             routes.requestsTo(LIBRARY_ADD_PATH).map { it.body!!.utf8() },
         )
@@ -461,6 +461,24 @@ class SearchItemDetailViewModelTest {
         inFlight.countDown()
         runBlocking { save.join() }
         assertNull(vm.addSheet)
+    }
+
+    /** CLI-61: the answer to "Anything else in the case?" goes as alsoIncludes, in tier order. */
+    @Test
+    fun aComboPacksAdd_sendsTheCasesOtherFormats() {
+        routes.on(LIBRARY_ADD_PATH, json(heatChangedJson()))
+        val vm = openFromSearch("heat")
+
+        vm.openAddSheet()
+        vm.editAddSheet {
+            it.withFormat(MediaFormat.UHD_4K).copy(case = CaseAnswer().answering(true).toggling(MediaFormat.DIGITAL).toggling(MediaFormat.BLURAY))
+        }
+        vm.save()
+
+        assertEquals(
+            """{"mediaItemFlyksID":"heat","format":"FOUR_K_ULTRA_HD","condition":"UNKNOWN","selectAllSeasons":true,"alsoIncludes":["BLURAY","DIGITAL"]}""",
+            routes.bodyOf(LIBRARY_ADD_PATH),
+        )
     }
 
     // MARK: Sheet state

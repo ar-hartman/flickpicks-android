@@ -69,15 +69,19 @@ class LibraryService @Inject constructor(
             if (e.status == 404 && e.serverCode == NOT_OWNED) LibraryTitleChange(titleId, emptyList()) else throw e
         }
 
-    /** For TV, [ownedSeasons] + [selectAllSeasons] choose the seasons; ignored for movies. */
+    /**
+     * For TV, [ownedSeasons] + [selectAllSeasons] choose the seasons; ignored for movies.
+     * [alsoIncludes] is the answer to "Anything else in the case?" (LIB-11); null leaves it out.
+     */
     suspend fun addMediaItem(
         flyksId: String,
         format: MediaFormat,
         condition: ItemCondition,
         ownedSeasons: List<Int>? = null,
         selectAllSeasons: Boolean = true,
+        alsoIncludes: List<MediaFormat>? = null,
     ): LibraryTitleChange = api.addItem(
-        AddMediaItemToLibraryPayload(flyksId, format.raw, condition.raw, ownedSeasons, selectAllSeasons),
+        AddMediaItemToLibraryPayload(flyksId, format.raw, condition.raw, ownedSeasons, selectAllSeasons, alsoIncludes?.map { it.raw }),
     ).toTitleChange(genres)
 
     /** [inventoryItemId] is [LibraryItemImpl.id] (per unit), not the title id. */
@@ -87,15 +91,19 @@ class LibraryService @Inject constructor(
     /**
      * [formatRaw] is the format as sent: a scanned copy's is sent back as the server gave it,
      * since its format can't change and may be one the app has no case for (CLI-57).
+     * [alsoIncludes] is the case's other formats (LIB-11): null leaves the copy's as they are,
+     * and a scanned copy always sends null.
      */
     suspend fun updateItem(
         inventoryItemId: String,
         format: MediaFormat,
         condition: ItemCondition,
         formatRaw: String = format.raw,
+        alsoIncludes: List<MediaFormat>? = null,
     ): LibraryTitleChange =
         mapHttpErrors({ if (it.status == 400 && it.serverCode == SCANNED_COPY_LOCKED) LibraryUpdateError.ScannedCopyLocked else null }) {
-            api.updateItem(UpdateInventoryItemPayload(inventoryItemId, formatRaw, condition.raw)).toTitleChange(genres)
+            api.updateItem(UpdateInventoryItemPayload(inventoryItemId, formatRaw, condition.raw, alsoIncludes?.map { it.raw }))
+                .toTitleChange(genres)
         }
 
     /**

@@ -39,14 +39,25 @@ import androidx.compose.ui.unit.sp
 import com.flykpicks.android.model.SeasonSummaryDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.ui.screens.search.CaseAnswer
+import com.flykpicks.android.ui.screens.search.CaseFormatsQuestion
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.util.countdownText
 import java.time.Instant
 
-/** One add request: a copy in [format] and [condition]. [seasons] null means a film, or every season. */
-data class AddToLibraryRequest(val format: MediaFormat, val condition: ItemCondition, val seasons: List<Int>?)
+/**
+ * One add request: a copy in [format] and [condition]. [seasons] null means a film, or every
+ * season. [alsoIncludes] is the answer to "Anything else in the case?" (LIB-11), in tier order;
+ * empty for "No".
+ */
+data class AddToLibraryRequest(
+    val format: MediaFormat,
+    val condition: ItemCondition,
+    val seasons: List<Int>?,
+    val alsoIncludes: List<MediaFormat> = emptyList(),
+)
 
 /**
  * Everything [AddToLibrarySheet] shows (iOS `AddToLibrarySheet`'s state). The screen's ViewModel
@@ -54,6 +65,9 @@ data class AddToLibraryRequest(val format: MediaFormat, val condition: ItemCondi
  *
  * A film or a whole series is one copy in one format and condition. With "All Seasons" off, the
  * user picks seasons, confirms them, and then gives each its own format and condition.
+ *
+ * Each format is asked "Anything else in the case?" (DEC-34, as iOS CLI-32 asks it): [case] for a
+ * film or a whole series, [seasonCases] for picked seasons.
  */
 data class AddToLibraryState(
     val isTV: Boolean,
@@ -65,6 +79,10 @@ data class AddToLibraryState(
     val seasonsConfirmed: Boolean = false,
     val seasonFormats: Map<Int, MediaFormat> = emptyMap(),
     val seasonConditions: Map<Int, ItemCondition> = emptyMap(),
+    /** The answer for [format]: what else is in a film's or a whole series' case. */
+    val case: CaseAnswer = CaseAnswer(),
+    /** Each picked season's answer, for its own format; No when absent. */
+    val seasonCases: Map<Int, CaseAnswer> = emptyMap(),
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     /**
@@ -73,35 +91,56 @@ data class AddToLibraryState(
      */
     val retryAt: Instant? = null,
 ) {
-    val canSave: Boolean get() = !isTV || allSeasons || (seasonsConfirmed && selectedSeasons.isNotEmpty())
+    val canSave: Boolean get() = (!isTV || allSeasons || (seasonsConfirmed && selectedSeasons.isNotEmpty())) && casesAnswered
+
+    /**
+     * Every "Yes" shown has a format picked under it. A "Yes" with none holds Save, with
+     * [CaseAnswer.HOLD_HINT].
+     */
+    val casesAnswered: Boolean
+        get() = if (!isTV || allSeasons) case.isComplete else !seasonsConfirmed || selectedSeasons.all { caseOf(it).isComplete }
 
     fun formatOf(season: Int): MediaFormat = seasonFormats[season] ?: DEFAULT_FORMAT
 
     fun conditionOf(season: Int): ItemCondition = seasonConditions[season] ?: DEFAULT_CONDITION
 
+    fun caseOf(season: Int): CaseAnswer = seasonCases[season] ?: CaseAnswer()
+
+    /** A new format keeps the answer, less the format itself. */
+    fun withFormat(format: MediaFormat) = copy(format = format, case = case.withMain(format))
+
     /** Turning "All Seasons" back on forgets the picks, as on iOS. */
     fun withAllSeasons(on: Boolean): AddToLibraryState =
-        if (on) copy(allSeasons = true, selectedSeasons = emptySet(), seasonsConfirmed = false, seasonFormats = emptyMap(), seasonConditions = emptyMap())
-        else copy(allSeasons = false)
+        if (on) {
+            copy(
+                allSeasons = true, selectedSeasons = emptySet(), seasonsConfirmed = false,
+                seasonFormats = emptyMap(), seasonConditions = emptyMap(), seasonCases = emptyMap(),
+            )
+        } else {
+            copy(allSeasons = false)
+        }
 
     fun toggling(season: Int): AddToLibraryState =
         copy(selectedSeasons = if (season in selectedSeasons) selectedSeasons - season else selectedSeasons + season)
 
-    fun withSeasonFormat(season: Int, format: MediaFormat) = copy(seasonFormats = seasonFormats + (season to format))
+    fun withSeasonFormat(season: Int, format: MediaFormat) =
+        copy(seasonFormats = seasonFormats + (season to format), seasonCases = seasonCases + (season to caseOf(season).withMain(format)))
+
+    fun withSeasonCase(season: Int, answer: CaseAnswer) = copy(seasonCases = seasonCases + (season to answer))
 
     fun withSeasonCondition(season: Int, condition: ItemCondition) = copy(seasonConditions = seasonConditions + (season to condition))
 
     /**
      * What Save sends, as iOS does: one copy for a film or a whole series; otherwise one copy per
-     * format and condition, holding the seasons picked with them, lowest season first.
+     * format, case and condition, holding the seasons picked with them, lowest season first.
      */
     fun requests(): List<AddToLibraryRequest> =
         if (!isTV || allSeasons) {
-            listOf(AddToLibraryRequest(format, condition, seasons = null))
+            listOf(AddToLibraryRequest(format, condition, seasons = null, alsoIncludes = case.alsoIncludes(format)))
         } else {
             selectedSeasons.sorted()
-                .groupBy { formatOf(it) to conditionOf(it) }
-                .map { (copy, seasons) -> AddToLibraryRequest(copy.first, copy.second, seasons) }
+                .groupBy { AddToLibraryRequest(formatOf(it), conditionOf(it), seasons = null, alsoIncludes = caseOf(it).alsoIncludes(formatOf(it))) }
+                .map { (copy, seasons) -> copy.copy(seasons = seasons) }
         }
 
     companion object {
@@ -165,7 +204,8 @@ internal fun AddToLibraryContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // iOS labels this menu with the raw value ("BLURAY", "FOUR_K_ULTRA_HD"); ios-gaps.md G33.
-                PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, { f -> onEdit { it.copy(format = f) } }, enabled)
+                PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, { f -> onEdit { it.withFormat(f) } }, enabled)
+                CaseFormatsQuestion(state.format, state.case, { answer -> onEdit { it.copy(case = answer) } }, enabled)
                 CardDivider()
                 PickerRow(
                     "Condition", state.condition, ItemCondition.entries, { it.displayName }, { c -> onEdit { it.copy(condition = c) } },
@@ -189,6 +229,8 @@ internal fun AddToLibraryContent(
                     !state.seasonsConfirmed -> Hint("Confirm your season selection above to continue.", FlykColors.Ink.copy(alpha = 0.5f))
                 }
             }
+            // Repeated from under the chips, which may be scrolled away (as iOS's footer does).
+            if (!state.casesAnswered) Hint(CaseAnswer.HOLD_HINT, FlykColors.Ink.copy(alpha = 0.5f))
             val waitSeconds = rememberSecondsUntil(state.retryAt)
             DecoButton(onClick = onSave, enabled = enabled && state.canSave && waitSeconds == 0) {
                 if (state.isSaving) CircularProgressIndicator(Modifier.size(14.dp), color = FlykColors.Ink, strokeWidth = 2.dp)
@@ -339,6 +381,8 @@ private fun SeasonConfigRow(
                 dividerBefore = ItemCondition.UNKNOWN,
             )
         }
+        // Each season is its own copy, so each is asked about its own case (iOS CLI-32).
+        CaseFormatsQuestion(state.formatOf(season), state.caseOf(season), { answer -> onEdit { it.withSeasonCase(season, answer) } }, enabled)
     }
 }
 
@@ -397,7 +441,8 @@ private fun AddToLibraryConfirmedPreview() {
                 title = "Twin Peaks", posterUrl = null,
                 state = AddToLibraryState(
                     isTV = true, allSeasons = false, selectedSeasons = setOf(1, 3), seasonsConfirmed = true,
-                    seasonFormats = mapOf(3 to MediaFormat.DVD), errorMessage = "Added Season 1. No internet connection. Check your connection and try again.",
+                    seasonFormats = mapOf(3 to MediaFormat.DVD), seasonCases = mapOf(1 to CaseAnswer(hasMore = true, picked = setOf(MediaFormat.DIGITAL))),
+                    errorMessage ="Added Season 1. No internet connection. Check your connection and try again.",
                 ),
                 seasons = PreviewSeasons, seasonsLoading = false, onEdit = {}, onSave = {}, onCancel = {},
             )

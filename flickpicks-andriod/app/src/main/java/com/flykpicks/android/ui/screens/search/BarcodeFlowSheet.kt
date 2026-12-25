@@ -456,11 +456,13 @@ private fun UnknownTitleStep(
                         selected = form.format,
                         options = MediaFormat.entries,
                         name = { it.displayName },
-                        onSelect = { format -> onFormChange { it.copy(format = format) } },
+                        onSelect = { format -> onFormChange { it.withFormat(format) } },
                         enabled = true,
                         clickLabel = "Change format",
                     )
                 }
+                // The first submitter's answer becomes the release's (DEC-34).
+                CaseFormatsQuestion(form.format, form.case, { answer -> onFormChange { it.copy(case = answer) } }, enabled = true)
                 FormDivider()
                 FormInputRow("Discs", "1", form.discCount, { v -> onFormChange { it.copy(discCount = v.digits(3)) } }, numeric = true)
                 if (!form.isDiscCountValid) FieldNote("From 1 to ${UnknownTitleForm.MAX_DISC_COUNT}.", isProblem = true)

@@ -57,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.ui.screens.search.CaseAnswer
+import com.flykpicks.android.ui.screens.search.CaseFormatsQuestion
+import com.flykpicks.android.ui.screens.search.inTierOrder
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
 import com.flykpicks.android.ui.theme.FlykType
@@ -74,6 +77,13 @@ data class EditLibraryItemState(
     val currentCondition: ItemCondition,
     val format: MediaFormat = currentFormat,
     val condition: ItemCondition = currentCondition,
+    /** The copy's other formats as saved (LIB-11), in tier order. */
+    val currentAlsoIncludes: List<MediaFormat> = emptyList(),
+    /**
+     * "Anything else in the case?" for a copy added by hand, opening on its saved list (iOS
+     * CLI-32): Yes and its chips when it has one, else No.
+     */
+    val case: CaseAnswer = CaseAnswer.of(currentAlsoIncludes),
     /** Whether the sheet offers "Remove from library". */
     val canRemove: Boolean = false,
     val isSaving: Boolean = false,
@@ -85,8 +95,22 @@ data class EditLibraryItemState(
      */
     val scanned: ScannedCopyDetails? = null,
 ) {
-    val hasChanges: Boolean get() = format != currentFormat || condition != currentCondition
+    val hasChanges: Boolean
+        get() = format != currentFormat || condition != currentCondition || (scanned == null && alsoIncludes != inTierOrder(currentAlsoIncludes))
     val isBusy: Boolean get() = isSaving || isRemoving || scanned?.isPreparingDispute == true
+
+    /** A "Yes" with no format picked under it holds Save, as in the add sheet. */
+    val canSave: Boolean get() = hasChanges && !isBusy && (scanned != null || case.isComplete)
+
+    /**
+     * What Save sends as `alsoIncludes`. A copy added by hand always sends its answer, `[]` for
+     * No (iOS CLI-32), so a list is never kept by leaving it out. A scanned copy sends none: its
+     * case is its release's (`scanned_copy_locked`).
+     */
+    val alsoIncludes: List<MediaFormat>? get() = if (scanned != null) null else case.alsoIncludes(format)
+
+    /** A new format keeps the case's answer, less the format itself. */
+    fun withFormat(format: MediaFormat) = copy(format = format, case = case.withMain(format))
 }
 
 /** What a scanned copy's edit sheet shows in place of the format picker (CLI-60). */
@@ -117,9 +141,10 @@ fun EditLibraryItemSheet(
     onCancel: () -> Unit,
     onRemove: () -> Unit,
     onDispute: () -> Unit = {},
+    onCaseChange: (CaseAnswer) -> Unit = {},
 ) {
     GroupedSheet(isBusy = state.isBusy, onDismiss = onCancel) {
-        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove, onDispute)
+        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove, onDispute, onCaseChange)
     }
 }
 
@@ -150,6 +175,7 @@ private fun EditLibraryItemContent(
     onCancel: () -> Unit,
     onRemove: () -> Unit,
     onDispute: () -> Unit = {},
+    onCaseChange: (CaseAnswer) -> Unit = {},
 ) {
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     val scanned = state.scanned
@@ -179,6 +205,7 @@ private fun EditLibraryItemContent(
                 Text("From this disc’s barcode.", style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
             } else {
                 PickerRow("Format", state.format, MediaFormat.entries, { it.displayName }, onFormatChange, enabled = !state.isSaving)
+                CaseFormatsQuestion(state.format, state.case, onCaseChange, enabled = !state.isSaving)
             }
             HorizontalDivider(color = FlykColors.GroupedSeparator.copy(alpha = 0.1f))
             // The grades, then "Not sure" (DEC-44): a copy the server reads as UNKNOWN opens on it and is sent back as it.
@@ -199,7 +226,7 @@ private fun EditLibraryItemContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DecoButton(onClick = onSave, enabled = state.hasChanges && !state.isBusy) {
+            DecoButton(onClick = onSave, enabled = state.canSave) {
                 if (state.isSaving) CircularProgressIndicator(Modifier.size(14.dp), color = FlykColors.Ink, strokeWidth = 2.dp)
                 Text(if (state.isSaving) "Saving..." else "Save")
             }
@@ -446,6 +473,7 @@ private fun EditLibraryItemSheetPreview() {
                     currentFormat = MediaFormat.DVD,
                     currentCondition = ItemCondition.GOOD,
                     format = MediaFormat.BLURAY,
+                    currentAlsoIncludes = listOf(MediaFormat.DIGITAL),
                     canRemove = true,
                     errorMessage = "No internet connection. Check your connection and try again.",
                 ),
