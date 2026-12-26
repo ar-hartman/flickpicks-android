@@ -5,6 +5,9 @@ import com.flykpicks.android.AppConfig
 import com.flykpicks.android.api.TelemetrySession
 import com.flykpicks.android.image.AvatarPhotoEncoder
 import com.flykpicks.android.image.ImageDecoderAvatarEncoder
+import com.flykpicks.android.push.FirebasePushTokenSource
+import com.flykpicks.android.push.PushRegistrar
+import com.flykpicks.android.push.PushTokenSource
 import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.service.IoDispatcher
 import com.flykpicks.android.store.AddressStore
@@ -122,4 +125,12 @@ abstract class AppBindingsModule {
     @Binds
     @IntoSet
     abstract fun bindTelemetrySessionState(session: TelemetrySession): PerUserState
+
+    // What this session has registered; the next session registers again (CLI-50).
+    @Binds
+    @IntoSet
+    abstract fun bindPushRegistrarState(registrar: PushRegistrar): PerUserState
+
+    @Binds
+    abstract fun bindPushTokenSource(source: FirebasePushTokenSource): PushTokenSource
 }

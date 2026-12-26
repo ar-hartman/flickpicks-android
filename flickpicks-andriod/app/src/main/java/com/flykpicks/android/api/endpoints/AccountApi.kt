@@ -4,7 +4,10 @@ import com.flykpicks.android.api.TelemetryInterceptor
 import com.flykpicks.android.model.profile.CollectionInsightsResponse
 import com.flykpicks.android.model.profile.FeatureFlagsDTO
 import com.flykpicks.android.model.profile.NotificationPreferencesDTO
+import com.flykpicks.android.model.profile.PushDeviceDTO
+import com.flykpicks.android.model.profile.PushTestResultDTO
 import com.flykpicks.android.model.profile.ReferralDTO
+import com.flykpicks.android.model.profile.RegisterPushDeviceRequest
 import com.flykpicks.android.model.profile.SellerDashboardDTO
 import com.flykpicks.android.model.profile.UpdateNotificationPreferenceRequest
 import com.squareup.moshi.JsonClass
@@ -20,6 +23,15 @@ interface NotificationsApi {
 
     @PATCH("v1/users/me/notification-preferences")
     suspend fun updatePreference(@Body body: UpdateNotificationPreferenceRequest): NotificationPreferencesDTO
+}
+
+/** EP-084 and EP-087 (DEC-11): this install's FCM token, and the test push. */
+interface PushDevicesApi {
+    @POST("v1/users/me/push-devices")
+    suspend fun register(@Body body: RegisterPushDeviceRequest): PushDeviceDTO
+
+    @POST("v1/users/me/push-devices/test")
+    suspend fun sendTest(): PushTestResultDTO
 }
 
 interface FeatureFlagApi {

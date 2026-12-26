@@ -9,6 +9,8 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.flykpicks.android.api.TelemetrySession
+import com.flykpicks.android.push.PushChannels
+import com.flykpicks.android.push.PushRegistrar
 import com.flykpicks.android.service.ImpressionBatcher
 import com.stripe.android.PaymentConfiguration
 import dagger.Lazy
@@ -25,8 +27,14 @@ class FlykPicksApp : Application(), SingletonImageLoader.Factory {
 
     @Inject lateinit var telemetrySession: TelemetrySession
 
+    @Inject lateinit var pushRegistrar: PushRegistrar
+
     override fun onCreate() {
         super.onCreate()
+        // Push (CLI-50): the categories' channels exist before any notification needs one, and a
+        // signed-in launch tells the server this install's token (EP-084).
+        PushChannels.ensure(this, PushChannels.SENT)
+        pushRegistrar.appLaunched()
         if (AppConfig.stripePublishableKey.isNotBlank()) {
             PaymentConfiguration.init(this, AppConfig.stripePublishableKey)
         } else {

@@ -29,7 +29,7 @@
 | [B9](#b9) | Soon | No collection-insights endpoint, though its flag is on by default | Decision | G63 | Worked out on device |
 | [B10](#b10) | Later | No referrals | Backend | G64 | Left out |
 | [B11](#b11) | Later | No bug-report endpoint | Backend | G39 | Opens an email |
-| [B12](#b12) | Soon | No push at all; `pushEnabled` can't be changed | Backend | G61, G66 | Preferences stored only |
+| [B12](#b12) | Soon | No push at all; `pushEnabled` can't be changed | Backend | G61, G66 | Fixed (DEC-11); app built 2026-12-26 (CLI-50); delivery waits on OPS-25 |
 | [B13](#b13) | Later | No per-season episodes or cast | Backend | G29 | "Coming soon" cards |
 | [B14](#b14) | Later | No per-genre list or paging on recommendation rows, so "See All" can't work | Backend | G18, DIS-6 | Plain label |
 | [B15](#b15) | Later | No way to change an account's email (the old service method was deleted) | Backend | §8, DEP-21 | — |
@@ -43,7 +43,7 @@
 | [B22](#b22) | Later | Roles mostly unenforced; renter standing never read; `incidentHistory` never read | Backend | §8, H-05 | — |
 | **D. Bugs in endpoints that exist** ||||||
 | [B23](#b23) | Soon | Orders and disputes list oldest first; a second dispute is accepted; a failed insert answers 201 | Backend | G60 | Can't fix on the client |
-| [B24](#b24) | Soon | Concurrent notification changes overwrite each other | Backend | G62, B26 | Sends one at a time |
+| [B24](#b24) | Soon | Concurrent notification changes overwrite each other | Backend | G62, B26 | Fixed; sends at once since 2026-12-26 (CLI-50) |
 | [B25](#b25) | Soon | One detail view is counted two to four times | Decision | G36 | Same counts as iOS |
 | [B26](#b26) | Soon | Whole-account saves undo concurrent writes (e.g. unblock an account) and hide failed writes | Backend | DEP-21 residual | A failed add looks like no change |
 | [B27](#b27) | Later | Detail image answers 404 for titles cached from the tail of a page | Backend | DEP-24 residual | Backdrop placeholder |
@@ -143,6 +143,8 @@ DEP-07 (P0) puts listings, orders, payment methods, membership, disputes and the
 ### B12
 **No push notifications at all.** *(verified: no push library in `pom.xml`, and `PatchNotificationPreferenceRequest` is just `{category, push, email}`)* No FCM/APNs sender, no device-token registration, no category email, and nothing reads `NotificationPreferences` (G66). The PATCH takes one category's `push`/`email` and can't change `pushEnabled`, so it always reads true (G61). Android stores the choices only, with no FCM (plan Q11).
 
+**Fixed** by the backend's DEC-11: APNs and FCM senders, device registration (EP-084 to EP-087), and an EP-070 PATCH that takes `pushEnabled`. Android built its half on 2026-12-26 (CLI-50, plan Q11): FCM token registration, the master switch as `pushEnabled`, channels, the permission and the test push. Delivery waits on the Firebase project and the app's `google-services.json` (OPS-25).
+
 ### B13
 **No per-season episode or cast data.** *(verified)* Only `/v1/media/tv/{id}/seasons` summaries (G29).
 
@@ -184,6 +186,8 @@ DEP-07 (P0) puts listings, orders, payment methods, membership, disputes and the
 
 ### B24
 **Notification preferences race** (G62). *(verified)* `updateCategoryPreference` reads the account, changes one category and `$set`s the whole `notificationPreferences` field, so concurrent changes overwrite each other. Any whole-account save (B26) also writes the field back, so an inventory change that crosses a notification change can undo it. Fix with a targeted update of the one category (`$set` on the matching array element).
+
+**Fixed:** EP-070 now writes only what it was sent (`setPushEnabled`, `setCategoryPreference`). Since CLI-50 (2026-12-26) Android sends changes at once instead of one at a time (plan D48).
 
 ### B25
 **Detail views counted two to four times** (G36). *(verified)* `TelemetryRoutes` still counts `/v1/media/detailImage` as a detail view; its own comment says to remove it once clients call `GET /v1/media/{flyksId}`, which both do. A series also counts its seasons request, and a scan counts the barcode lookup before the user opens the title. Decide which requests count.

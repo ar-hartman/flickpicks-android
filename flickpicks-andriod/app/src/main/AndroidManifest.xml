@@ -12,6 +12,10 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- Push (DEC-11). Asked for on Android 13 and later when the user turns a push switch on or
+         sends a test notification, never at launch. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:name=".FlykPicksApp"
         android:allowBackup="true"
@@ -23,9 +27,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.FlykPicks">
 
+        <!-- singleTop: a tapped notification opens the app where it was, as on iOS. FCM opens the
+             launcher intent with CLEAR_TOP, which would otherwise make a new MainActivity and
+             lose the open screen (CLI-50). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -43,6 +51,24 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/disc_photo_paths" />
         </provider>
+
+        <!-- FCM: a new token, and a push that arrives while the app is in front (CLI-50). -->
+        <service
+            android:name=".push.FlykMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- What the system uses for a push it shows itself, in the background. No default
+             channel is named: every push names its category's, and one the app hasn't created
+             goes to FCM's own fallback channel. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
 
         <!-- Has Google Play services install the backported photo picker (avatar uploads) on
              Android 11-12 devices that lack it; without it the picker falls back to the

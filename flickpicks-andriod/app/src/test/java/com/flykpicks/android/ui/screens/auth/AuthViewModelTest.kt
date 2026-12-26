@@ -1,9 +1,11 @@
 package com.flykpicks.android.ui.screens.auth
 
 import com.flykpicks.android.api.SessionEvent
+import com.flykpicks.android.push.PushRegistrar
 import com.flykpicks.android.service.AuthService
 import com.flykpicks.android.service.FeatureFlagService
 import com.flykpicks.android.service.GenreService
+import com.flykpicks.android.service.PushDeviceService
 import com.flykpicks.android.store.FeatureFlagStore
 import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.PerUserState
@@ -18,8 +20,11 @@ import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.rateLimitedJson
 import com.flykpicks.android.testing.status
 import com.flykpicks.android.ui.navigation.MainTab
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -53,6 +58,7 @@ class AuthViewModelTest {
 
     @After
     fun tearDown() {
+        appScope.cancel()
         server.close()
         Dispatchers.resetMain()
     }
@@ -68,11 +74,16 @@ class AuthViewModelTest {
 
     private fun flagStore() = FeatureFlagStore(FeatureFlagService(net.api()), InMemoryFeatureFlagCache(), net.moshi)
 
+    // No FCM token unless a test gives one, so no other test sees a push registration.
+    private var fcmToken: String? = null
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
     private fun viewModel(flags: FeatureFlagStore = flagStore()) = AuthViewModel(
         AuthService(net.api(), net.tokenStore, net.device, Dispatchers.Unconfined),
         flags,
         GenreStore(GenreService(net.api(), net.genres)),
         setOf(perUserState),
+        PushRegistrar(PushDeviceService(net.api()), { fcmToken }, net.tokenStore, appScope),
         net.sessionEvents,
     ).also { current = it }
 
@@ -132,6 +143,20 @@ class AuthViewModelTest {
         assertTrue(vm.uiState.value.isAuthenticated)
         assertEquals(listOf(false), signedInAtReset)
         routes.awaitRequests("v1/genres", 1)
+    }
+
+    @Test
+    fun signingIn_registersThePushTokenForTheNewSession() {
+        fcmToken = "fcm-instance:APA91b-token-for-this-install"
+        routes.on("v1/users/me/push-devices", json("""{"id":"pd-1","current":true}"""))
+
+        viewModel().signInWith(json(SESSION_JSON))
+
+        routes.awaitRequests("v1/users/me/push-devices", 1)
+        assertEquals(
+            """{"platform":"ANDROID","token":"fcm-instance:APA91b-token-for-this-install","appVersion":"1.0"}""",
+            routes.bodyOf("v1/users/me/push-devices"),
+        )
     }
 
     @Test

@@ -2,4 +2,6 @@
 <resources>
     <!-- Mirrors FlykColors.Canvas; used by the window background before Compose draws. -->
     <color name="canvas">#FFFAF7F0</color>
+    <!-- Mirrors FlykColors.Brass; tints a notification's icon (push, CLI-50). -->
+    <color name="notification_accent">#FFC7A354</color>
 </resources>

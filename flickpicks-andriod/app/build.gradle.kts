@@ -7,6 +7,16 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// Push (DEC-11, CLI-50). Firebase reads its project from google-services.json, which Ops makes
+// when it creates the Firebase project (OPS-25): app/google-services.json for every build type,
+// or app/src/debug/ and app/src/release/ for one each. Until a file is there, the plugin is left
+// off, the app builds without Firebase, and it registers no push token.
+val hasFirebaseConfig = file("google-services.json").exists() ||
+    file("src").listFiles().orEmpty().any { File(it, "google-services.json").exists() }
+if (hasFirebaseConfig) {
+    apply(plugin = libs.plugins.google.services.get().pluginId)
+}
+
 // Environment config, mirroring the iOS Debug/Release xcconfigs.
 // Resolution order: -P Gradle property (one-off builds, e.g. against a local mock server)
 // -> local.properties -> environment variable (CI) -> default.
@@ -137,6 +147,10 @@ dependencies {
 
     // Payments
     implementation(libs.stripe.android)
+
+    // Push: the FCM token and incoming notifications (DEC-11)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     // Tests
     testImplementation(libs.junit)

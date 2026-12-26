@@ -2,9 +2,12 @@ package com.flykpicks.android.ui.screens.insights
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +24,7 @@ import com.flykpicks.android.model.profile.SellerReviewDTO
 import com.flykpicks.android.model.profile.ThemeProgress
 import com.flykpicks.android.model.profile.ThemeTitle
 import com.flykpicks.android.model.profile.ValuableCopy
+import com.flykpicks.android.push.NotificationPermission
 import com.flykpicks.android.store.NotificationPreferencesState
 import com.flykpicks.android.ui.screens.profile.NotificationsContent
 import com.flykpicks.android.ui.theme.FlykPicksTheme
@@ -43,33 +47,79 @@ class AccountExtrasScreensTest {
         Locale.setDefault(Locale.US)
     }
 
-    @Test
-    fun notifications_switchByCategory_andTheMasterSwitchFollowsThem() {
+    private fun notifications(pushEnabled: Boolean, permission: NotificationPermission?, testMessage: String? = null) {
         compose.setContent {
             FlykPicksTheme {
                 Column {
                     NotificationsContent(
                         state = NotificationPreferencesState(
+                            pushEnabled = pushEnabled,
                             categories = listOf(
-                                NotificationCategoryDTO("ORDER_UPDATES", push = false, email = true),
+                                NotificationCategoryDTO("LIBRARY_REMINDERS", push = true, email = false),
                                 NotificationCategoryDTO("PROMOTIONS", push = false, email = false),
                             ),
                             hasLoaded = true,
                         ),
+                        permission = permission,
+                        isSendingTest = false,
+                        testMessage = testMessage,
                         onRetry = {},
-                        onPushForAll = { calls += "all $it" },
-                        onPush = { category, on -> calls += "push ${category.category} $on" },
-                        onEmail = { category, on -> calls += "email ${category.category} $on" },
+                        onChange = { flag, on -> calls += "$flag $on" },
+                        onAllowNotifications = { calls += "allow" },
+                        onOpenSettings = { calls += "settings" },
+                        onSendTest = { calls += "test" },
                     )
                 }
             }
         }
+    }
+
+    @Test
+    fun notifications_theMasterSwitchIsPushEnabled_andKeepsTheCategoriesChoices() {
+        notifications(pushEnabled = false, permission = NotificationPermission.ALLOWED)
 
         compose.onNodeWithText("Push Notifications").assertIsOff()
-        compose.onNodeWithText("Order Updates").assertIsDisplayed()
+        compose.onNodeWithText("No push notifications are sent while this is off. Your choices below are kept.").assertIsDisplayed()
+        compose.onNodeWithText("This Device".uppercase()).assertDoesNotExist()
+        // Library Reminders' push is kept on, greyed out while the master is off.
+        compose.onAllNodesWithText("Push")[0].assertIsOn().assertIsNotEnabled()
+        compose.onAllNodesWithText("Email")[0].assertIsEnabled()
         compose.onNodeWithText("Push Notifications").performClick()
 
-        assertEquals(listOf("all true"), calls)
+        assertEquals(listOf("Master true"), calls)
+    }
+
+    @Test
+    fun notifications_eachSwitchSendsItsOwnFlag_andPromotionsSaysWhatItSends() {
+        notifications(pushEnabled = true, permission = NotificationPermission.ALLOWED)
+
+        compose.onNodeWithText("No push notifications are sent while this is off. Your choices below are kept.").assertDoesNotExist()
+        compose.onNodeWithText("News and offers from us. Off unless you turn it on, and you can turn it off here at any time.").assertIsDisplayed()
+        compose.onAllNodesWithText("Push")[1].performClick()
+        compose.onAllNodesWithText("Email")[0].performClick()
+
+        assertEquals(listOf("Push(category=PROMOTIONS) true", "Email(category=LIBRARY_REMINDERS) true"), calls)
+    }
+
+    @Test
+    fun notifications_offerTheSystemPrompt_orAndroidsSettings_andTheTestPush() {
+        notifications(pushEnabled = true, permission = NotificationPermission.NOT_ASKED)
+        compose.onNodeWithText("Allow notifications so this device can show the ones you choose below.").assertIsDisplayed()
+        compose.onNodeWithText("Allow Notifications").performClick()
+        compose.onNodeWithText("Sends a notification to this device, whatever the switches above say.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Send Test Notification").performClick()
+
+        assertEquals(listOf("allow", "test"), calls)
+    }
+
+    @Test
+    fun notifications_turnedOffForTheApp_openAndroidsSettings_andTheTestSaysWhatCameBack() {
+        notifications(pushEnabled = true, permission = NotificationPermission.BLOCKED, testMessage = "Sent. It should arrive in a few seconds.")
+        compose.onNodeWithText("Notifications are turned off for this app in Android Settings, so none can be shown.").assertIsDisplayed()
+        compose.onNodeWithText("Open Settings").performClick()
+        compose.onNodeWithText("Sent. It should arrive in a few seconds.").performScrollTo().assertIsDisplayed()
+
+        assertEquals(listOf("settings"), calls)
     }
 
     @Test

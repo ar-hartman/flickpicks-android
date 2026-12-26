@@ -11,6 +11,7 @@ import com.flykpicks.android.api.SessionEvents
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.auth.AuthError
 import com.flykpicks.android.model.auth.LoginOutcome
+import com.flykpicks.android.push.PushRegistrar
 import com.flykpicks.android.service.AuthService
 import com.flykpicks.android.store.FeatureFlagStore
 import com.flykpicks.android.store.GenreStore
@@ -81,6 +82,7 @@ class AuthViewModel @Inject constructor(
     private val featureFlags: FeatureFlagStore,
     private val genres: GenreStore,
     private val perUserState: Set<@JvmSuppressWildcards PerUserState>,
+    private val pushRegistrar: PushRegistrar,
     sessionEvents: SessionEvents,
 ) : ViewModel() {
 
@@ -207,6 +209,9 @@ class AuthViewModel @Inject constructor(
         // Again here, not only on the way out: a session that ended while no screen was
         // listening never reached onSessionEnded.
         resetPerUserState()
+        // A push install belongs to the session that registered it, so each sign-in registers
+        // the token again (CLI-50). A signed-in launch registers from FlykPicksApp.
+        pushRegistrar.onSignedIn()
         _uiState.update {
             it.copy(isAuthenticated = true, pendingMFA = null, backupCodeAlert = backupCodesRemaining?.let(::BackupCodeAlert))
         }

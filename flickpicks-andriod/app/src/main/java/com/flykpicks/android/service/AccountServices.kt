@@ -1,27 +1,52 @@
 package com.flykpicks.android.service
 
+import com.flykpicks.android.BuildConfig
 import com.flykpicks.android.api.endpoints.FeatureFlagApi
 import com.flykpicks.android.api.endpoints.ImpressionsPayload
 import com.flykpicks.android.api.endpoints.ImpressionsRow
 import com.flykpicks.android.api.endpoints.InsightsApi
 import com.flykpicks.android.api.endpoints.NotificationsApi
+import com.flykpicks.android.api.endpoints.PushDevicesApi
 import com.flykpicks.android.api.endpoints.TelemetryApi
 import com.flykpicks.android.model.profile.CollectionInsightsResponse
 import com.flykpicks.android.model.profile.NotificationPreferencesDTO
+import com.flykpicks.android.model.profile.PushDeviceDTO
+import com.flykpicks.android.model.profile.PushTestResultDTO
 import com.flykpicks.android.model.profile.ReferralDTO
+import com.flykpicks.android.model.profile.RegisterPushDeviceRequest
 import com.flykpicks.android.model.profile.SellerDashboardDTO
 import com.flykpicks.android.model.profile.UpdateNotificationPreferenceRequest
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Backend EP-069/070. The server stores the choices; nothing on it sends push or category email yet. */
+/** Backend EP-069/070: the account's notification switches. */
 @Singleton
 class NotificationSettingsService @Inject constructor(private val api: NotificationsApi) {
 
     suspend fun fetchPreferences(): NotificationPreferencesDTO = api.fetchPreferences()
 
-    suspend fun updatePreference(category: String, push: Boolean, email: Boolean): NotificationPreferencesDTO =
-        api.updatePreference(UpdateNotificationPreferenceRequest(category, push, email))
+    /** Sends only the fields set in [change]; the server leaves the rest as they are. */
+    suspend fun update(change: UpdateNotificationPreferenceRequest): NotificationPreferencesDTO =
+        api.updatePreference(change)
+}
+
+/**
+ * EP-084 and EP-087 (DEC-11): handing this install's FCM token to the server, and the test push.
+ *
+ * An install belongs to the session that registered it, and pushes stop when that session ends.
+ * So signing out needs no call here, and every sign-in registers again (`PushRegistrar` does both).
+ */
+@Singleton
+class PushDeviceService @Inject constructor(private val api: PushDevicesApi) {
+
+    suspend fun register(token: String): PushDeviceDTO =
+        api.register(RegisterPushDeviceRequest(platform = "ANDROID", token = token, appVersion = BuildConfig.VERSION_NAME))
+
+    /**
+     * Sends a test notification to this session's installs, whatever the preferences say. Once
+     * per 30 seconds per account: more is a 429 `rate_limited`.
+     */
+    suspend fun sendTest(): PushTestResultDTO = api.sendTest()
 }
 
 @Singleton

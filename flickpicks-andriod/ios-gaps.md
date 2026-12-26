@@ -841,7 +841,7 @@ A description is optional on the server, so a dispute filed elsewhere may have n
 ---
 
 ### G61. Turning push notifications off turns them back on
-- [ ] Fixed
+- [x] Fixed: the backend's EP-070 takes `pushEnabled` (DEC-11), and both apps' master switch sends it alone (iOS CLI-17 aacaff4; Android CLI-50, 2026-12-26).
 
 **Where:** `Views/Profile/NotificationsSettingsView.swift:61`, `:159`, `:182`
 
@@ -849,12 +849,12 @@ A description is optional on the server, so a dispute filed elsewhere may have n
 
 **Fix:** Show the switch as on while any category has push on, and don't set it from the answer; or have the backend accept `pushEnabled`.
 
-**Android:** The switch is on while any category sends push; turning it off or on changes every category's push (Phase 11).
+**Android:** Until CLI-50 the switch was on while any category sent push, and turning it off or on changed every category's push (Phase 11). Since CLI-50 it is `pushEnabled`, sent alone, as on iOS.
 
 ---
 
 ### G62. Several notification changes at once can undo each other
-- [ ] Fixed
+- [x] Fixed: the backend now writes only the flag sent, so changes at once no longer undo each other there. Both apps send each switch's flag alone, with nothing queued (iOS CLI-17 aacaff4; Android CLI-50, 2026-12-26). Android also numbers its requests so a slow older answer never shows over a newer one; iOS can still do that (plan D48).
 
 **Where:** `Views/Profile/NotificationsSettingsView.swift:175–186`; backend `NotificationPreferencesService.updateCategoryPreference`
 
@@ -862,7 +862,7 @@ A description is optional on the server, so a dispute filed elsewhere may have n
 
 **Fix:** Send changes one at a time, keeping later changes showing until their own answer; on the backend, update the one category in place.
 
-**Android:** Sends one change at a time, in order, from the application scope; a change shows until its own answer, and a refusal puts back only that change (Phase 11).
+**Android:** Until CLI-50 it sent one change at a time, in order (Phase 11). Since CLI-50 changes go at once from the application scope; a change shows until its own answer, a refusal puts back only that change, and an answer older than one already taken confirms only its own switch (plan D48).
 
 ---
 
@@ -906,7 +906,7 @@ A description is optional on the server, so a dispute filed elsewhere may have n
 ---
 
 ### G66. Nothing sends notifications
-- [ ] Fixed
+- [x] Fixed for push: the backend sends through APNs and FCM and reads the preferences (DEC-11, EP-084 to EP-087), and both apps register (iOS CLI-17; Android CLI-50, 2026-12-26). Delivery waits on OPS-25. Category email and the Seller Dashboard's zeros are unchanged.
 
 **Where:** backend; no push sender, device-token endpoint or reader of `NotificationPreferences`
 

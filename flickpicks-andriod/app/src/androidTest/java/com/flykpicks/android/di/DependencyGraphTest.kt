@@ -12,7 +12,9 @@ import com.flykpicks.android.service.GenreService
 import com.flykpicks.android.service.ImpressionBatcher
 import com.flykpicks.android.service.LibraryService
 import com.flykpicks.android.service.MembershipService
+import com.flykpicks.android.push.PushRegistrar
 import com.flykpicks.android.service.NotificationSettingsService
+import com.flykpicks.android.service.PushDeviceService
 import com.flykpicks.android.service.OrderService
 import com.flykpicks.android.service.PaymentService
 import com.flykpicks.android.service.ProfileService
@@ -80,6 +82,8 @@ class DependencyGraphTest {
     @Inject lateinit var disputeFilings: DisputeFilings
     @Inject lateinit var notificationPreferences: NotificationPreferencesStore
     @Inject lateinit var telemetrySession: TelemetrySession
+    @Inject lateinit var pushRegistrar: PushRegistrar
+    @Inject lateinit var pushDevices: PushDeviceService
     @Inject lateinit var perUserState: Set<@JvmSuppressWildcards PerUserState>
 
     @Before
@@ -102,7 +106,7 @@ class DependencyGraphTest {
         assertEquals(
             setOf(
                 libraryStore, recommendationsStore, searchStore, profileStore, impressionBatcher, addressStore,
-                notificationPreferences, telemetrySession,
+                notificationPreferences, telemetrySession, pushRegistrar,
             ),
             perUserState,
         )

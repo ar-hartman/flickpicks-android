@@ -11,6 +11,7 @@ import com.flykpicks.android.api.endpoints.LibraryApi
 import com.flykpicks.android.api.endpoints.MediaApi
 import com.flykpicks.android.api.endpoints.MembershipApi
 import com.flykpicks.android.api.endpoints.NotificationsApi
+import com.flykpicks.android.api.endpoints.PushDevicesApi
 import com.flykpicks.android.api.endpoints.OrderApi
 import com.flykpicks.android.api.endpoints.PaymentApi
 import com.flykpicks.android.api.endpoints.ProfileApi
@@ -45,6 +46,7 @@ object ServiceModule {
     @Provides @Singleton fun membershipApi(retrofit: Retrofit): MembershipApi = retrofit.create()
     @Provides @Singleton fun addressApi(retrofit: Retrofit): AddressApi = retrofit.create()
     @Provides @Singleton fun notificationsApi(retrofit: Retrofit): NotificationsApi = retrofit.create()
+    @Provides @Singleton fun pushDevicesApi(retrofit: Retrofit): PushDevicesApi = retrofit.create()
     @Provides @Singleton fun featureFlagApi(retrofit: Retrofit): FeatureFlagApi = retrofit.create()
     @Provides @Singleton fun insightsApi(retrofit: Retrofit): InsightsApi = retrofit.create()
     @Provides @Singleton fun telemetryApi(retrofit: Retrofit): TelemetryApi = retrofit.create()

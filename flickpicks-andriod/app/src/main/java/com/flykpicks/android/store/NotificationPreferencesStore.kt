@@ -3,6 +3,8 @@ package com.flykpicks.android.store
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.di.ApplicationScope
 import com.flykpicks.android.model.profile.NotificationCategoryDTO
+import com.flykpicks.android.model.profile.NotificationPreferencesDTO
+import com.flykpicks.android.model.profile.UpdateNotificationPreferenceRequest
 import com.flykpicks.android.service.NotificationSettingsService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -11,12 +13,29 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** One switch on the notification settings screen. */
+sealed interface NotificationFlag {
+    /** The master switch, the server's `pushEnabled`. */
+    data object Master : NotificationFlag
+    data class Push(val category: String) : NotificationFlag
+    data class Email(val category: String) : NotificationFlag
+
+    val isPush: Boolean get() = this !is Email
+
+    /** EP-070's body for this switch alone. */
+    fun request(value: Boolean): UpdateNotificationPreferenceRequest = when (this) {
+        Master -> UpdateNotificationPreferenceRequest(pushEnabled = value)
+        is Push -> UpdateNotificationPreferenceRequest(category = category, push = value)
+        is Email -> UpdateNotificationPreferenceRequest(category = category, email = value)
+    }
+}
+
 data class NotificationPreferencesState(
+    val pushEnabled: Boolean = false,
+    /** The server's list, in its order. */
     val categories: List<NotificationCategoryDTO> = emptyList(),
     val isLoading: Boolean = false,
     /** Why the last load failed, set only when there is nothing to show. */
@@ -24,21 +43,35 @@ data class NotificationPreferencesState(
     /** False until a load has answered. */
     val hasLoaded: Boolean = false,
 ) {
-    /**
-     * The master switch: on while any category sends push. The server's own `pushEnabled` can't
-     * be changed by any endpoint, so it can't be what the switch shows (ios-gaps.md G61).
-     */
-    val pushOn: Boolean get() = categories.any { it.push }
+    /** What [flag] shows; null for a switch there isn't one of. */
+    fun value(flag: NotificationFlag): Boolean? = when (flag) {
+        NotificationFlag.Master -> pushEnabled.takeIf { hasLoaded }
+        is NotificationFlag.Push -> categories.firstOrNull { it.category == flag.category }?.push
+        is NotificationFlag.Email -> categories.firstOrNull { it.category == flag.category }?.email
+    }
+
+    internal fun with(flag: NotificationFlag, value: Boolean): NotificationPreferencesState = when (flag) {
+        NotificationFlag.Master -> copy(pushEnabled = value)
+        is NotificationFlag.Push -> copy(categories = categories.map { if (it.category == flag.category) it.copy(push = value) else it })
+        is NotificationFlag.Email -> copy(categories = categories.map { if (it.category == flag.category) it.copy(email = value) else it })
+    }
 }
 
 /**
- * The account's notification choices (iOS `NotificationsSettingsView`'s state), per-user.
+ * The account's notification switches (EP-069, EP-070), per-user. The rules are iOS's
+ * `NotificationSettingsModel` (CLI-17), here for CLI-50:
  *
- * A change shows at once and is laid over the server's last answer until the server takes it; a
- * refusal puts the old value back. Changes go to the server one at a time, in order: each PATCH
- * rewrites the whole preferences document from what the server last read, so two at once can
- * undo each other (ios-gaps.md G62). Loads wait their turn too, so one can't answer from before
- * a change. Requests run in the application scope, so leaving the screen can't cut one short.
+ * - The master switch is the server's `pushEnabled`, and turning it sends `{pushEnabled}` alone.
+ *   It used to rewrite every category's `push` to match, losing the user's choices (IGP G61).
+ * - A category switch sends only its own flag. Changes sent together all land on the server, so
+ *   nothing is queued (IGP G62, AGD B24). A failed change puts back only its own switch, to the
+ *   value the server last answered, and only if no later change to that switch is in flight.
+ * - The categories are the server's list, in its order.
+ * - Every answer is the whole document, but answers can come back in any order. One is shown in
+ *   full only if nothing sent after it has been answered yet; an older one confirms only its own
+ *   switch, so it can't undo a newer change (a load's, nothing).
+ *
+ * Requests run in the application scope, so leaving the screen can't cut one short.
  */
 @Singleton
 class NotificationPreferencesStore @Inject constructor(
@@ -49,106 +82,108 @@ class NotificationPreferencesStore @Inject constructor(
     private val _state = MutableStateFlow(NotificationPreferencesState())
     val state: StateFlow<NotificationPreferencesState> = _state.asStateFlow()
 
-    private val requests = Mutex()
-
     // Guarded by `lock`.
     private val lock = Any()
     private var session = 0
-    private var server: List<NotificationCategoryDTO> = emptyList()
-    private val pending = mutableMapOf<String, NotificationCategoryDTO>()
+    /** The server's switches as last answered: what a failed change goes back to. */
+    private var confirmed: NotificationPreferencesState? = null
+    /** The newest change in flight for each switch, by its request's number. */
+    private val inFlight = mutableMapOf<NotificationFlag, Int>()
+    /** Every request is numbered in the order sent. */
+    private var sent = 0
+    /** The latest-sent request whose whole answer has been taken. */
+    private var newestTaken = 0
 
-    /** Fetches the choices. A failure keeps what's showing. */
+    /** Fetches the switches. A failure keeps what's showing. */
     suspend fun load() {
-        val session = synchronized(lock) {
+        val (session, number) = synchronized(lock) {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
-            session
+            session to ++sent
         }
         inScope {
-            val fetched = requests.withLock { attempt { service.fetchPreferences() } }
+            val fetched = attempt { service.fetchPreferences() }
             synchronized(lock) {
                 if (session != this.session) return@inScope
-                fetched.onSuccess { server = it.categories }
+                fetched.onSuccess { if (number > newestTaken) take(it, number) }
                 _state.update {
                     it.copy(
-                        categories = visible(),
                         isLoading = false,
                         hasLoaded = it.hasLoaded || fetched.isSuccess,
-                        errorMessage = fetched.exceptionOrNull()?.takeIf { _ -> server.isEmpty() }?.userFacingMessage,
+                        errorMessage = fetched.exceptionOrNull()?.takeIf { confirmed == null }?.userFacingMessage,
                     )
                 }
             }
         }
     }
 
-    /** Shows [wanted] at once and sends it after any change before it. Throws what the server refused, once the old value is back. */
-    suspend fun set(wanted: NotificationCategoryDTO) {
-        val session = show(listOf(wanted)) ?: return
-        inScope { send(wanted, session) }
-    }
-
     /**
-     * Push on or off for every category, iOS's master switch: each that differs is changed and
-     * sent in turn. Throws the first refusal, once every category has been tried.
+     * Shows [value] on [flag] at once and sends it. Nothing happens if it shows that already.
+     * Throws the server's refusal once the switch is back, unless a later change to it is in
+     * flight, which then decides what it shows.
      */
-    suspend fun setPushForAll(on: Boolean) {
-        val changes = _state.value.categories.filter { it.push != on }.map { it.copy(push = on) }
-        val session = show(changes) ?: return
+    suspend fun change(flag: NotificationFlag, value: Boolean) {
+        val (session, number) = synchronized(lock) {
+            val current = _state.value.value(flag) ?: return
+            if (current == value) return
+            val number = ++sent
+            inFlight[flag] = number
+            _state.update { it.with(flag, value) }
+            session to number
+        }
         inScope {
-            var failure: Exception? = null
-            for (change in changes) {
-                try {
-                    send(change, session)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failure = failure ?: e
-                }
+            val answer = attempt { service.update(flag.request(value)) }
+            val refusal = synchronized(lock) {
+                if (session != this.session) return@inScope
+                val newest = inFlight[flag] == number
+                if (newest) inFlight -= flag
+                answer.fold(
+                    onSuccess = {
+                        if (number > newestTaken) take(it, number) else confirmed = confirmed?.with(flag, value)
+                        null
+                    },
+                    onFailure = { error ->
+                        if (newest) {
+                            confirmed?.value(flag)?.let { server -> _state.update { it.with(flag, server) } }
+                            error
+                        } else {
+                            null
+                        }
+                    },
+                )
             }
-            failure?.let { throw it }
+            refusal?.let { throw it }
         }
     }
 
     override fun reset() {
         synchronized(lock) {
             session++
-            server = emptyList()
-            pending.clear()
+            confirmed = null
+            inFlight.clear()
             _state.value = NotificationPreferencesState()
         }
     }
 
-    /** Lays [changes] over the server's answer; null when there are none. */
-    private fun show(changes: List<NotificationCategoryDTO>): Int? {
-        if (changes.isEmpty()) return null
-        return synchronized(lock) {
-            changes.forEach { pending[it.category] = it }
-            publish()
-            session
-        }
+    /** The whole answer to request [number]. Call with [lock] held. */
+    private fun take(answer: NotificationPreferencesDTO, number: Int) {
+        newestTaken = number
+        confirmed = NotificationPreferencesState(answer.pushEnabled, answer.categories, hasLoaded = true)
+        merge(answer)
     }
 
-    private suspend fun send(sent: NotificationCategoryDTO, session: Int) {
-        requests.withLock {
-            val answer = attempt { service.updatePreference(sent.category, sent.push, sent.email) }
-            synchronized(lock) {
-                if (session != this.session) return
-                answer.onSuccess { server = it.categories }
-                // A later change to the same category is still on its way; leave it showing.
-                if (pending[sent.category] == sent) pending -= sent.category
-                publish()
-            }
-            answer.exceptionOrNull()?.let { throw it }
-        }
+    /** Shows the server's answer, except for switches with a change still in flight. Call with [lock] held. */
+    private fun merge(answer: NotificationPreferencesDTO) = _state.update { shown ->
+        shown.copy(
+            pushEnabled = if (NotificationFlag.Master in inFlight) shown.pushEnabled else answer.pushEnabled,
+            categories = answer.categories.map { server ->
+                val local = shown.categories.firstOrNull { it.category == server.category } ?: return@map server
+                server.copy(
+                    push = if (NotificationFlag.Push(server.category) in inFlight) local.push else server.push,
+                    email = if (NotificationFlag.Email(server.category) in inFlight) local.email else server.email,
+                )
+            },
+        )
     }
-
-    /** Call with [lock] held. */
-    private fun visible(): List<NotificationCategoryDTO> {
-        val shown = server.map { pending[it.category] ?: it }
-        return shown + pending.values.filter { change -> shown.none { it.category == change.category } }
-    }
-
-    /** Call with [lock] held. */
-    private fun publish() = _state.update { it.copy(categories = visible()) }
 
     private suspend fun <T> inScope(block: suspend () -> T): T = scope.async { block() }.await()
 

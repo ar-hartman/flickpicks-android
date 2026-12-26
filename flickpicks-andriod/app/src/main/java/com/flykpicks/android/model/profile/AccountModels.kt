@@ -5,11 +5,16 @@ import com.squareup.moshi.JsonClass
 // MARK: Notification preferences
 
 /**
- * Backend EP-069/070. Nothing on the server can change [pushEnabled]: the PATCH takes one
- * category's `push` and `email` and nothing else, so it stays as the account was created (true).
+ * Backend EP-069/070. The server lists only the categories it serves, in its own order: while
+ * the marketplace is off that's LIBRARY_REMINDERS and PROMOTIONS (DEC-11). Show the list as it
+ * comes; don't add categories it leaves out.
  */
 @JsonClass(generateAdapter = true)
 data class NotificationPreferencesDTO(
+    /**
+     * The master switch (CLI-50, as iOS CLI-17). Off, no push of any category is sent, and each
+     * category keeps its own flags for when it comes back on.
+     */
     val pushEnabled: Boolean,
     val categories: List<NotificationCategoryDTO>,
 )
@@ -20,24 +25,68 @@ data class NotificationCategoryDTO(
     val push: Boolean,
     val email: Boolean,
 ) {
-    val displayName: String
+    val displayName: String get() = NotificationCategory.displayName(category)
+
+    /**
+     * The line under the category's name, iOS's wording. Promotions says what it sends and that
+     * it's opt-in: promotional pushes go only to users who turned them on, and this switch is
+     * where they turn them off (App Review 4.5.4 on iOS; the same promise here).
+     */
+    val explanation: String?
         get() = when (category) {
-            NotificationCategory.ORDER_UPDATES -> "Order Updates"
-            NotificationCategory.PRICE_DROPS -> "Price Drops"
-            NotificationCategory.NEW_LISTINGS -> "New Listings"
-            NotificationCategory.LIBRARY_REMINDERS -> "Library Reminders"
-            NotificationCategory.PROMOTIONS -> "Promotions"
-            else -> category.split('_').joinToString(" ") { word ->
-                word.lowercase().replaceFirstChar(Char::uppercaseChar)
-            }
+            NotificationCategory.PROMOTIONS -> "News and offers from us. Off unless you turn it on, and you can turn it off here at any time."
+            else -> null
         }
 }
 
+/**
+ * EP-070's body. A field left out is left as it is (Moshi omits nulls), so each change sends only
+ * the switch that moved: the master switch alone, or one category's `push` or `email` alone.
+ */
 @JsonClass(generateAdapter = true)
 data class UpdateNotificationPreferenceRequest(
-    val category: String,
-    val push: Boolean,
-    val email: Boolean,
+    val pushEnabled: Boolean? = null,
+    val category: String? = null,
+    val push: Boolean? = null,
+    val email: Boolean? = null,
+)
+
+// MARK: Push devices
+
+/**
+ * EP-084's body. [token] is the FCM registration token. Android sends no `apnsEnvironment`: the
+ * server refuses one on ANDROID.
+ */
+@JsonClass(generateAdapter = true)
+data class RegisterPushDeviceRequest(
+    val platform: String,
+    val token: String,
+    val appVersion: String?,
+)
+
+/** EP-084's answer. The token itself is never sent back. */
+@JsonClass(generateAdapter = true)
+data class PushDeviceDTO(
+    val id: String,
+    val platform: String? = null,
+    val appVersion: String? = null,
+    val registeredAt: String? = null,
+    val lastSeenAt: String? = null,
+    val current: Boolean = false,
+)
+
+/**
+ * EP-087's answer. [sendingEnabled] false: this server sends no pushes at all, so nothing was
+ * tried. [delivered] counts installs FCM accepted the push for, which isn't proof it was shown.
+ * [removed] counts installs whose token FCM refused as dead; the server deleted them.
+ */
+@JsonClass(generateAdapter = true)
+data class PushTestResultDTO(
+    val sendingEnabled: Boolean,
+    val devices: Int,
+    val delivered: Int,
+    val removed: Int,
+    val failed: Int,
 )
 
 /**
@@ -50,6 +99,18 @@ object NotificationCategory {
     const val NEW_LISTINGS = "NEW_LISTINGS"
     const val LIBRARY_REMINDERS = "LIBRARY_REMINDERS"
     const val PROMOTIONS = "PROMOTIONS"
+
+    /** A category's name as the settings screen and its notification channel show it. */
+    fun displayName(category: String): String = when (category) {
+        ORDER_UPDATES -> "Order Updates"
+        PRICE_DROPS -> "Price Drops"
+        NEW_LISTINGS -> "New Listings"
+        LIBRARY_REMINDERS -> "Library Reminders"
+        PROMOTIONS -> "Promotions"
+        else -> category.split('_').joinToString(" ") { word ->
+            word.lowercase().replaceFirstChar(Char::uppercaseChar)
+        }
+    }
 }
 
 // MARK: Seller

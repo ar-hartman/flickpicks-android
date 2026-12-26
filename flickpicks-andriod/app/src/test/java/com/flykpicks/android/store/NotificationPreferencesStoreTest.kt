@@ -1,15 +1,12 @@
 package com.flykpicks.android.store
 
-import com.flykpicks.android.model.profile.NotificationCategoryDTO
 import com.flykpicks.android.service.NotificationSettingsService
 import com.flykpicks.android.testing.Routes
 import com.flykpicks.android.testing.SERVER_FAILURE
 import com.flykpicks.android.testing.TestNetwork
 import com.flykpicks.android.testing.errorJson
-import com.flykpicks.android.testing.eventually
 import com.flykpicks.android.testing.json
 import com.flykpicks.android.testing.status
-import com.flykpicks.android.ui.screens.profile.NotificationsViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,22 +27,23 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
-private const val PREFS_PATH = "v1/users/me/notification-preferences"
+internal const val PREFS_PATH = "v1/users/me/notification-preferences"
 
 /** One category as the server sends it. */
-private fun cat(name: String, push: Boolean, email: Boolean) = """{"category":"$name","push":$push,"email":$email}"""
+internal fun cat(name: String, push: Boolean, email: Boolean) = """{"category":"$name","push":$push,"email":$email}"""
 
-/** The server's answer: `pushEnabled` is always true, since no endpoint changes it. */
-private fun prefsJson(vararg categories: String) = """{"pushEnabled":true,"categories":[${categories.joinToString(",")}]}"""
+internal fun prefsJson(pushEnabled: Boolean, vararg categories: String) =
+    """{"pushEnabled":$pushEnabled,"categories":[${categories.joinToString(",")}]}"""
 
-/** The account defaults (`NotificationPreferences.defaults()`). */
-private val DEFAULTS = arrayOf(
-    cat("ORDER_UPDATES", push = true, email = true),
-    cat("PRICE_DROPS", push = true, email = false),
-    cat("NEW_LISTINGS", push = false, email = true),
-)
+/** The account defaults the server lists while the marketplace is off (`NotificationPreferences.defaults()`). */
+internal val LIBRARY = cat("LIBRARY_REMINDERS", push = true, email = false)
+internal val PROMOTIONS = cat("PROMOTIONS", push = false, email = false)
 
-/** Notification choices: shown at once, sent in order, put back when refused; and the screen's error. */
+/**
+ * The notification switches (CLI-50), iOS's rules (CLI-17): the master switch is `pushEnabled`,
+ * each change sends only its own flag, nothing is queued, and a failure puts back only its own
+ * switch.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotificationPreferencesStoreTest {
 
@@ -70,28 +68,33 @@ class NotificationPreferencesStoreTest {
         Dispatchers.resetMain()
     }
 
-    private fun loaded(vararg categories: String = DEFAULTS) = store.also {
-        routes.on(PREFS_PATH, json(prefsJson(*categories)))
+    private fun loaded(json: String = prefsJson(true, LIBRARY, PROMOTIONS)) = store.also {
+        routes.on(PREFS_PATH, json(json))
         runBlocking { it.load() }
     }
 
-    private fun shown(name: String) = store.state.value.categories.single { it.category == name }
+    private fun shown(flag: NotificationFlag) = store.state.value.value(flag)
 
     private fun patches() = routes.requestsTo(PREFS_PATH).filter { it.method == "PATCH" }.map { it.body!!.utf8() }
 
-    private fun startSet(change: NotificationCategoryDTO) = appScope.async { store.set(change) }
+    private fun startChange(flag: NotificationFlag, value: Boolean) = appScope.async { store.change(flag, value) }
+
+    private val master = NotificationFlag.Master
+    private val promotionsPush = NotificationFlag.Push("PROMOTIONS")
+    private val libraryPush = NotificationFlag.Push("LIBRARY_REMINDERS")
+    private val libraryEmail = NotificationFlag.Email("LIBRARY_REMINDERS")
 
     // MARK: Loading
 
     @Test
-    fun loading_showsTheCategories_inTheServersOrder() {
-        loaded()
+    fun showsTheServersList_inItsOrder_withTheMasterSwitch() {
+        loaded(prefsJson(false, PROMOTIONS, LIBRARY))
 
         val state = store.state.value
-        assertEquals(listOf("ORDER_UPDATES", "PRICE_DROPS", "NEW_LISTINGS"), state.categories.map { it.category })
-        assertEquals("Order Updates", state.categories[0].displayName)
+        assertEquals(listOf("PROMOTIONS", "LIBRARY_REMINDERS"), state.categories.map { it.category })
+        assertFalse(state.pushEnabled)
+        assertTrue("a category keeps its own push while the master is off", state.categories[1].push)
         assertTrue(state.hasLoaded)
-        assertTrue(state.pushOn)
     }
 
     @Test
@@ -100,144 +103,207 @@ class NotificationPreferencesStoreTest {
         runBlocking { store.load() }
         assertEquals(SERVER_FAILURE, store.state.value.errorMessage)
 
-        routes.on(PREFS_PATH, json(prefsJson(*DEFAULTS)), status(500))
+        routes.on(PREFS_PATH, json(prefsJson(true, LIBRARY, PROMOTIONS)), status(500))
         runBlocking { store.load() }
         runBlocking { store.load() }
         assertNull(store.state.value.errorMessage)
-        assertEquals(3, store.state.value.categories.size)
+        assertEquals(2, store.state.value.categories.size)
     }
 
-    // MARK: Changing one
+    // MARK: One flag per change
 
     @Test
-    fun aChange_showsAtOnce_andSendsTheCategorysBothChannels() {
+    fun theMasterSwitch_sendsPushEnabledAlone_andLeavesTheCategoriesAsTheyAre() {
         loaded()
-        routes.on(PREFS_PATH, json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), *DEFAULTS.drop(1).toTypedArray())))
-        val held = routes.hold(PREFS_PATH)
+        routes.on(PREFS_PATH, json(prefsJson(false, LIBRARY, PROMOTIONS)))
 
-        val sending = startSet(shown("ORDER_UPDATES").copy(push = false))
-        assertFalse(shown("ORDER_UPDATES").push)
-        held.countDown()
-        runBlocking { sending.await() }
+        runBlocking { store.change(master, false) }
 
-        assertEquals(listOf("""{"category":"ORDER_UPDATES","push":false,"email":true}"""), patches())
-        assertFalse(shown("ORDER_UPDATES").push)
+        assertEquals(listOf("""{"pushEnabled":false}"""), patches())
+        assertEquals(false, shown(master))
+        assertEquals("the categories keep their choices", true, shown(libraryPush))
     }
 
     @Test
-    fun aRefusedChange_putsTheOldValueBack_andThrows() {
-        loaded()
-        routes.on(PREFS_PATH, errorJson(400, "invalid_request", "Unknown notification category: X"))
+    fun theMasterSwitch_staysWhereItsPut_whenTheServerSaysSo() {
+        loaded(prefsJson(false, LIBRARY, PROMOTIONS))
+        routes.on(PREFS_PATH, json(prefsJson(true, LIBRARY, PROMOTIONS)))
 
-        try {
-            runBlocking { store.set(shown("PRICE_DROPS").copy(email = true)) }
-            fail("Expected the refusal")
-        } catch (_: Exception) {
-        }
+        runBlocking { store.change(master, true) }
 
-        assertFalse(shown("PRICE_DROPS").email)
+        assertEquals(listOf("""{"pushEnabled":true}"""), patches())
+        assertEquals(true, shown(master))
     }
 
     @Test
-    fun changes_goOneAtATime_soTheServerCantUndoOneWithAnother() {
+    fun aCategorySwitch_sendsOnlyItsOwnFlag() {
         loaded()
         routes.on(
             PREFS_PATH,
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), *DEFAULTS.drop(1).toTypedArray())),
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), cat("PRICE_DROPS", push = false, email = false), DEFAULTS[2])),
+            json(prefsJson(true, LIBRARY, cat("PROMOTIONS", push = true, email = false))),
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), cat("PROMOTIONS", push = true, email = false))),
+        )
+
+        runBlocking { store.change(promotionsPush, true) }
+        runBlocking { store.change(libraryEmail, true) }
+
+        assertEquals(
+            listOf("""{"category":"PROMOTIONS","push":true}""", """{"category":"LIBRARY_REMINDERS","email":true}"""),
+            patches(),
+        )
+        assertEquals(true, shown(promotionsPush))
+        assertEquals(true, shown(libraryEmail))
+    }
+
+    @Test
+    fun settingASwitchToWhatItShows_sendsNothing() {
+        loaded()
+
+        runBlocking { store.change(libraryPush, true) }
+        runBlocking { store.change(master, true) }
+        runBlocking { store.change(NotificationFlag.Push("ORDER_UPDATES"), true) }
+
+        assertTrue(patches().isEmpty())
+    }
+
+    @Test
+    fun beforeALoad_theMasterSwitchSendsNothing() {
+        runBlocking { store.change(master, true) }
+
+        assertTrue(patches().isEmpty())
+    }
+
+    // MARK: Nothing queued
+
+    @Test
+    fun changesSentTogether_allGoAtOnce() {
+        loaded()
+        routes.on(
+            PREFS_PATH,
+            json(prefsJson(true, LIBRARY, cat("PROMOTIONS", push = true, email = false))),
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), cat("PROMOTIONS", push = true, email = false))),
         )
         val held = routes.hold(PREFS_PATH)
 
-        val first = startSet(shown("ORDER_UPDATES").copy(push = false))
-        val second = startSet(shown("PRICE_DROPS").copy(push = false))
+        val first = startChange(promotionsPush, true)
         routes.awaitRequests(PREFS_PATH, 2)
-        Thread.sleep(100)
-        assertEquals("the second waits for the first", 1, patches().size)
-        assertFalse(shown("PRICE_DROPS").push)
+        val second = startChange(libraryEmail, true)
+        routes.awaitRequests(PREFS_PATH, 3)
+        assertEquals("the second didn't wait for the first", 2, patches().size)
 
         held.countDown()
         runBlocking { first.await(); second.await() }
-
-        assertEquals(2, patches().size)
-        assertFalse(shown("ORDER_UPDATES").push)
-        assertFalse(shown("PRICE_DROPS").push)
+        assertEquals(true, shown(promotionsPush))
+        assertEquals(true, shown(libraryEmail))
     }
 
+    // MARK: Failures
+
     @Test
-    fun aSecondChangeToTheSameCategory_staysShown_whileTheFirstAnswers() {
+    fun aFailedChange_putsBackOnlyItsOwnSwitch_andThrows() {
         loaded()
         routes.on(
             PREFS_PATH,
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), *DEFAULTS.drop(1).toTypedArray())),
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = false), *DEFAULTS.drop(1).toTypedArray())),
+            errorJson(400, "invalid_request", "Unknown notification category"),
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), PROMOTIONS)),
         )
         val held = routes.hold(PREFS_PATH)
 
-        val first = startSet(shown("ORDER_UPDATES").copy(push = false))
-        val second = startSet(shown("ORDER_UPDATES").copy(email = false))
-        assertEquals(NotificationCategoryDTO("ORDER_UPDATES", push = false, email = false), shown("ORDER_UPDATES"))
+        val failing = startChange(promotionsPush, true)
+        routes.awaitRequests(PREFS_PATH, 2)
+        runBlocking { store.change(libraryEmail, true) }
         held.countDown()
-        runBlocking { first.await() }
-        assertFalse("the first answer doesn't bring email back", shown("ORDER_UPDATES").email)
-        runBlocking { second.await() }
 
-        assertEquals(NotificationCategoryDTO("ORDER_UPDATES", push = false, email = false), shown("ORDER_UPDATES"))
+        try {
+            runBlocking { failing.await() }
+            fail("Expected the refusal")
+        } catch (_: Exception) {
+        }
+        assertEquals(false, shown(promotionsPush))
+        assertEquals("the other change stands", true, shown(libraryEmail))
     }
 
-    // MARK: The master switch
-
     @Test
-    fun pushOff_turnsOffEveryCategorysPush_andStaysOff_thoughTheServerKeepsPushEnabled() {
+    fun anAnswer_doesntOverwriteASwitchStillInFlight() {
         loaded()
         routes.on(
             PREFS_PATH,
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), DEFAULTS[1], DEFAULTS[2])),
-            json(prefsJson(cat("ORDER_UPDATES", push = false, email = true), cat("PRICE_DROPS", push = false, email = false), DEFAULTS[2])),
+            // The held one's answer, then the other's, which doesn't know of the held one yet.
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), cat("PROMOTIONS", push = true, email = false))),
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), PROMOTIONS)),
         )
+        val held = routes.hold(PREFS_PATH)
 
-        runBlocking { store.setPushForAll(false) }
+        val inFlight = startChange(promotionsPush, true)
+        routes.awaitRequests(PREFS_PATH, 2)
+        runBlocking { store.change(libraryEmail, true) }
+        assertEquals("still showing what the user chose", true, shown(promotionsPush))
 
-        assertEquals(
-            listOf(
-                """{"category":"ORDER_UPDATES","push":false,"email":true}""",
-                """{"category":"PRICE_DROPS","push":false,"email":false}""",
-            ),
-            patches(),
-        )
-        assertFalse(store.state.value.pushOn)
-        assertTrue(store.state.value.categories.none { it.push })
+        held.countDown()
+        runBlocking { inFlight.await() }
+        assertEquals(true, shown(promotionsPush))
+        assertEquals(true, shown(libraryEmail))
     }
 
     @Test
-    fun pushOn_turnsOnEveryCategorysPush() {
-        loaded(cat("ORDER_UPDATES", push = false, email = true), cat("PRICE_DROPS", push = false, email = false))
-        routes.on(
-            PREFS_PATH,
-            json(prefsJson(cat("ORDER_UPDATES", push = true, email = true), cat("PRICE_DROPS", push = false, email = false))),
-            json(prefsJson(cat("ORDER_UPDATES", push = true, email = true), cat("PRICE_DROPS", push = true, email = false))),
-        )
+    fun anOlderChangesFailure_leavesANewerChangeAlone() {
+        loaded()
+        routes.on(PREFS_PATH, status(500), json(prefsJson(true, LIBRARY, PROMOTIONS)))
+        val heldOlder = routes.hold(PREFS_PATH)
+        val older = startChange(libraryPush, false)
+        routes.awaitRequests(PREFS_PATH, 2)
+        val heldNewer = routes.hold(PREFS_PATH)
+        val newer = startChange(libraryPush, true)
+        routes.awaitRequests(PREFS_PATH, 3)
 
-        runBlocking { store.setPushForAll(true) }
+        heldOlder.countDown()
+        runBlocking { older.await() } // no refusal thrown, so the screen shows no error
+        assertEquals("the newer change still shows", true, shown(libraryPush))
 
-        assertEquals(2, patches().size)
-        assertTrue(store.state.value.categories.all { it.push })
+        heldNewer.countDown()
+        runBlocking { newer.await() }
+        assertEquals(true, shown(libraryPush))
     }
 
     @Test
-    fun aMasterChange_thatPartlyFails_putsBackOnlyWhatWasRefused() {
+    fun aFailedChange_goesBackToTheServersLastAnswer() {
         loaded()
         routes.on(
             PREFS_PATH,
             status(500),
-            json(prefsJson(DEFAULTS[0], cat("PRICE_DROPS", push = false, email = false), DEFAULTS[2])),
+            // Another device turned Promotions on meanwhile; this answer says so.
+            json(prefsJson(true, cat("LIBRARY_REMINDERS", push = true, email = true), cat("PROMOTIONS", push = true, email = false))),
         )
+        val held = routes.hold(PREFS_PATH)
 
-        val failed = runCatching { runBlocking { store.setPushForAll(false) } }
+        val failing = startChange(promotionsPush, true)
+        routes.awaitRequests(PREFS_PATH, 2)
+        runBlocking { store.change(libraryEmail, true) }
+        held.countDown()
 
-        assertTrue(failed.isFailure)
-        assertEquals(2, patches().size)
-        assertTrue("refused, so back on", shown("ORDER_UPDATES").push)
-        assertFalse(shown("PRICE_DROPS").push)
+        runCatching { runBlocking { failing.await() } }
+        assertEquals("the server's last answer, not what showed before", true, shown(promotionsPush))
+    }
+
+    // MARK: Loads
+
+    @Test
+    fun aLoadSentBeforeAChangesAnswer_doesntUndoIt() {
+        loaded()
+        routes.on(
+            PREFS_PATH,
+            json(prefsJson(true, LIBRARY, PROMOTIONS)),
+            json(prefsJson(true, LIBRARY, cat("PROMOTIONS", push = true, email = false))),
+        )
+        val held = routes.hold(PREFS_PATH)
+
+        val loading = appScope.async { store.load() }
+        routes.awaitRequests(PREFS_PATH, 2)
+        runBlocking { store.change(promotionsPush, true) }
+        held.countDown()
+        runBlocking { loading.await() }
+
+        assertEquals(true, shown(promotionsPush))
     }
 
     // MARK: Accounts
@@ -245,30 +311,14 @@ class NotificationPreferencesStoreTest {
     @Test
     fun aChangeOfAccount_dropsEverything_includingAnAnswerOnItsWay() {
         loaded()
-        routes.on(PREFS_PATH, json(prefsJson(cat("ORDER_UPDATES", push = false, email = true))))
+        routes.on(PREFS_PATH, json(prefsJson(false, LIBRARY, PROMOTIONS)))
         val held = routes.hold(PREFS_PATH)
-        val sending = startSet(shown("ORDER_UPDATES").copy(push = false))
+        val sending = startChange(master, false)
 
         store.reset()
         held.countDown()
         runBlocking { sending.await() }
 
         assertEquals(NotificationPreferencesState(), store.state.value)
-    }
-
-    // MARK: The screen
-
-    @Test
-    fun theScreen_loadsOnOpening_andSaysWhenAChangeIsRefused() {
-        routes.on(PREFS_PATH, json(prefsJson(*DEFAULTS)), status(500))
-        val vm = NotificationsViewModel(store)
-        eventually { vm.state.value.hasLoaded }
-
-        runBlocking { vm.setEmail(vm.state.value.categories[1], true).join() }
-
-        assertEquals(NotificationsViewModel.UPDATE_FAILED, vm.updateError)
-        assertFalse(vm.state.value.categories[1].email)
-        vm.dismissError()
-        assertNull(vm.updateError)
     }
 }

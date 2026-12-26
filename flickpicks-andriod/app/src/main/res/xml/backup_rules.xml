@@ -3,10 +3,12 @@
    Auto Backup rules for Android 11 and lower (API 30 is this app's minSdk).
    The token store is excluded: its values are encrypted with a device-bound Keystore key, so a
    restored copy could never be decrypted (see store/SecureStore.kt). So is the cached profile,
-   which belongs to that session and is never shown without it (store/ProfileStore.kt). Keep in
-   sync with data_extraction_rules.xml.
+   which belongs to that session and is never shown without it (store/ProfileStore.kt). So is the
+   note that the notification prompt has been shown, which a new device hasn't
+   (push/NotificationPermission.kt). Keep in sync with data_extraction_rules.xml.
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="flykpicks_secure_prefs.xml" />
     <exclude domain="sharedpref" path="profile.xml" />
+    <exclude domain="sharedpref" path="push.xml" />
 </full-backup-content>
