@@ -122,9 +122,10 @@ internal fun LibraryCopySheets(viewModel: LibraryItemDetailViewModel) {
             onConditionChange = viewModel::selectCondition,
             onSave = { viewModel.saveEdit() },
             onCancel = viewModel::cancelEdit,
-            onRemove = { viewModel.removeEdited() },
+            onRemove = { reason -> viewModel.removeEdited(reason) },
             onDispute = { viewModel.startDispute() },
             onCaseChange = viewModel::answerCase,
+            onMissingToggle = viewModel::toggleMissing,
         )
     }
     viewModel.dispute.ui()?.let { form ->
@@ -263,6 +264,8 @@ private fun CopyRow(copy: LibraryItemImpl, onEdit: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // The case's formats together, e.g. "4K UHD + Blu-Ray" (DEC-34).
             Text(copy.caseText, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+            // Discs the owner flagged gone from the case (LIB-14, DEC-34).
+            copy.missingLine?.let { MissingLine(it) }
             Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.55f))
             // The user's own report of the copy's release (LIB-09); nobody else sees it.
             if (copy.openDispute != null) {
@@ -294,6 +297,12 @@ private fun CopyRow(copy: LibraryItemImpl, onEdit: () -> Unit) {
         }
         PillButton("Edit", onEdit, icon = Icons.Outlined.Edit)
     }
+}
+
+/** "DVD missing", under a copy's case wherever it shows (CLI-34 (3)). */
+@Composable
+internal fun MissingLine(text: String) {
+    Text(text, style = FlykType.Caption.copy(fontWeight = FontWeight.Medium), color = FlykColors.DangerRed.copy(alpha = 0.85f))
 }
 
 @Composable

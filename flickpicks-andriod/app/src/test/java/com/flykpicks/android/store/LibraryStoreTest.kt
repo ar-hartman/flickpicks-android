@@ -7,7 +7,12 @@ import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.service.GenreService
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
+import com.flykpicks.android.service.LibraryRestoreError
 import com.flykpicks.android.service.LibraryService
+import com.flykpicks.android.service.LibraryUpdateError
+import com.flykpicks.android.testing.LIBRARY_MISSING_PATH
+import com.flykpicks.android.testing.LIBRARY_RESTORE_PATH
 import com.flykpicks.android.testing.HEAT_BLURAY
 import com.flykpicks.android.testing.HEAT_DVD
 import com.flykpicks.android.testing.LIBRARY_ADD_PATH
@@ -676,5 +681,141 @@ class LibraryStoreTest {
 
         assertEquals(listOf("peaks-bluray"), store.ids)
         assertTrue(store.state.value.hasLoaded)
+    }
+
+    // MARK: Previously owned copies and missing discs (LIB-14, CLI-63)
+
+    @Test
+    fun removeItem_sendsTheReasonGiven_andLeavesOneOutWhenSkipped() {
+        val store = loadedStore()
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)), json(mutationJson("heat", title = null)))
+
+        assertEquals(RemoveOutcome.REMOVED, runBlocking { store.removeItem("heat-dvd", NoLongerOwnedReason.SOLD) })
+        assertEquals(RemoveOutcome.REMOVED, runBlocking { store.removeItem("heat-bluray") })
+
+        assertEquals(
+            listOf("""{"mediaInventoryItemID":"heat-dvd","reason":"SOLD"}""", """{"mediaInventoryItemID":"heat-bluray"}"""),
+            routes.requestsTo(LIBRARY_REMOVE_PATH).map { it.body!!.utf8() },
+        )
+        assertEquals(listOf("peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun removeItem_ofACopyAnotherDeviceRemoved_dropsIt_asDone_andTellsTheTitlesFollowers() {
+        val store = loadedStore()
+        val updates = ConcurrentLinkedQueue<LibraryTitleChange>()
+        appScope.launch { store.titleUpdates.collect { updates.add(it) } }
+        routes.on(LIBRARY_REMOVE_PATH, errorJson(409, "copy_no_longer_owned", "That copy is no longer owned."))
+
+        assertEquals(RemoveOutcome.ALREADY_GONE, runBlocking { store.removeItem("heat-dvd", NoLongerOwnedReason.LOST) })
+
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+        assertEquals(listOf("heat-bluray"), updates.single().items.map { it.id })
+    }
+
+    @Test
+    fun eachByCopyEdit_ofACopyAnotherDeviceRemoved_dropsIt_andSaysSo() {
+        val store = loadedStore()
+        val gone = errorJson(409, "copy_no_longer_owned", "That copy is no longer owned.")
+        routes.on(LIBRARY_UPDATE_PATH, gone)
+        routes.on(LIBRARY_MISSING_PATH, gone)
+        routes.on(LIBRARY_SEASONS_PATH, gone)
+
+        val update = failureOf { store.updateItem("heat-dvd", MediaFormat.BLURAY, ItemCondition.GOOD) }
+        assertEquals(LibraryUpdateError.CopyNoLongerOwned, update)
+        assertEquals("This copy was removed on another device.", (update as LibraryUpdateError).userMessage)
+        assertEquals("the pending format change goes with the copy", listOf("heat-bluray", "peaks-bluray"), store.ids)
+
+        assertEquals(LibraryUpdateError.CopyNoLongerOwned, failureOf { store.updateMissingFormats("heat-bluray", emptyList()) })
+        assertEquals(LibraryUpdateError.CopyNoLongerOwned, failureOf { store.updateOwnedSeasons("peaks-bluray", listOf(1), false) })
+        assertTrue(store.state.value.items.isEmpty())
+    }
+
+    @Test
+    fun aCopyDroppedWhileALoadIsInFlight_staysDropped() {
+        val store = loadedStore()
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson())))
+        val load = routes.hold(LIBRARY_PATH)
+        routes.on(LIBRARY_UPDATE_PATH, errorJson(409, "copy_no_longer_owned", "That copy is no longer owned."))
+
+        val reading = appScope.async { store.load() }
+        routes.awaitRequests(LIBRARY_PATH, 2)
+        failureOf { store.updateItem("heat-dvd", MediaFormat.DVD, ItemCondition.ACCEPTABLE) }
+        load.countDown()
+        runBlocking { reading.await() }
+
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun updateMissingFormats_sendsTheWholeSet_andTakesTheServersTitle() {
+        val combo = HEAT_DVD.copy(format = "FOUR_K_ULTRA_HD", alsoIncludes = """["BLURAY","DVD"]""")
+        routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(combo, HEAT_BLURAY))))
+        val store = store().also { runBlocking { it.load() } }
+        routes.on(
+            LIBRARY_MISSING_PATH,
+            json(heatChangedJson(combo.copy(missingFormats = """["BLURAY","DVD"]"""), HEAT_BLURAY)),
+            json(heatChangedJson(combo, HEAT_BLURAY)),
+        )
+
+        runBlocking { store.updateMissingFormats("heat-dvd", listOf(MediaFormat.BLURAY, MediaFormat.DVD)) }
+        val copy = store.state.value.item("heat-dvd")!!
+        assertEquals(listOf(MediaFormat.BLURAY, MediaFormat.DVD), copy.missingFormats)
+        assertEquals("Blu-Ray and DVD missing", copy.missingLine)
+
+        runBlocking { store.updateMissingFormats("heat-dvd", emptyList()) }
+        assertNull(store.state.value.item("heat-dvd")!!.missingLine)
+        assertEquals(
+            listOf(
+                """{"mediaInventoryItemID":"heat-dvd","missingFormats":["BLURAY","DVD"]}""",
+                """{"mediaInventoryItemID":"heat-dvd","missingFormats":[]}""",
+            ),
+            routes.requestsTo(LIBRARY_MISSING_PATH).map { it.body!!.utf8() },
+        )
+    }
+
+    @Test
+    fun updateMissingFormats_refusals_areWordedAsOnIOS() {
+        val store = loadedStore()
+        routes.on(
+            LIBRARY_MISSING_PATH,
+            errorJson(400, "all_formats_missing", "Remove the copy instead."),
+            errorJson(400, "format_not_in_case", "Not in the case."),
+        )
+
+        val all = failureOf { store.updateMissingFormats("heat-dvd", listOf(MediaFormat.DVD)) }
+        assertEquals(LibraryUpdateError.AllFormatsMissing, all)
+        assertEquals(
+            "Every disc can’t be missing. If nothing is left in the case, remove the copy instead.",
+            (all as LibraryUpdateError).userMessage,
+        )
+        val notInCase = failureOf { store.updateMissingFormats("heat-dvd", listOf(MediaFormat.VHS)) }
+        assertEquals("This copy’s case has changed. Close this and open it again.", (notInCase as LibraryUpdateError).userMessage)
+        assertEquals("a refusal changes nothing", listOf("heat-dvd", "heat-bluray", "peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun restoreItem_putsTheServersTitleInPlace_withTheCopyBack() {
+        val store = loadedStore()
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)))
+        runBlocking { store.removeItem("heat-dvd") }
+        routes.on(LIBRARY_RESTORE_PATH, json(heatChangedJson()))
+
+        runBlocking { store.restoreItem("heat-dvd") }
+
+        assertEquals("""{"mediaInventoryItemID":"heat-dvd"}""", routes.bodyOf(LIBRARY_RESTORE_PATH))
+        assertEquals(listOf("heat-dvd", "heat-bluray", "peaks-bluray"), store.ids)
+    }
+
+    @Test
+    fun restoreItem_ofACopyAlreadyBack_throwsItsOwnError_andChangesNothing() {
+        val store = loadedStore()
+        routes.on(LIBRARY_RESTORE_PATH, errorJson(409, "copy_still_owned", "That copy is owned."))
+
+        val error = failureOf { store.restoreItem("gone-copy") }
+
+        assertEquals(LibraryRestoreError.AlreadyRestored, error)
+        assertEquals("This copy is already back in your library.", (error as LibraryRestoreError).userMessage)
+        assertEquals(3, store.state.value.items.size)
     }
 }

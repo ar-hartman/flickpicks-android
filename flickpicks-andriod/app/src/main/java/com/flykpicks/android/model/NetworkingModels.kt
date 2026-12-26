@@ -31,6 +31,13 @@ data class InventoryUnitDTO(
     val ownedSeasons: List<Int>?,
     val dateAdded: String?,
     val editionOverride: EditionDTO?,
+    /** When EP-040 removed the copy (LIB-14); set only in EP-040b's list, null on an owned copy. */
+    val noLongerOwnedAt: String? = null,
+    /**
+     * [com.flykpicks.android.model.enums.NoLongerOwnedReason] raw value, or null when the owner
+     * gave none. Set only in EP-040b's list.
+     */
+    val noLongerOwnedReason: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -56,6 +63,11 @@ data class InventoryCopyDTO(
     val addedVia: String? = null,
     /** The caller's own open dispute of this copy's release (LIB-09), shown as under review. */
     val openDispute: BarcodeDisputeDTO? = null,
+    /**
+     * The discs the owner flagged gone from this case (LIB-14, DEC-34): a subset of [format] and
+     * [alsoIncludes] in tier order, never all of them. Set with EP-041b on any copy.
+     */
+    val missingFormats: List<String> = emptyList(),
 )
 
 /**

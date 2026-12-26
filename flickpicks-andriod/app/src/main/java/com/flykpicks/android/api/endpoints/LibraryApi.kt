@@ -58,9 +58,33 @@ interface LibraryApi {
         @Part photos: List<MultipartBody.Part>,
     ): InventoryMutationResponse
 
+    /**
+     * EP-040. Since LIB-14 the copy is kept, flagged no longer owned with the date and the
+     * optional reason, and leaves every owned-copy read; EP-040b lists it and EP-040a restores it.
+     * A copy already removed is `409 copy_no_longer_owned`.
+     */
     @Headers(LIBRARY_SOURCE)
     @POST("v1/users/inventory/media/remove")
     suspend fun removeItem(@Body body: RemoveMediaItemPayload): InventoryMutationResponse
+
+    /**
+     * EP-040b: the titles whose copies left the library (LIB-14, DEC-39), in [fetchLibrary]'s
+     * shape, holding those copies; `ADDED_BY_MISTAKE` ones are left out, and the title whose copy
+     * left most recently comes first. The server doesn't count it as a library open.
+     */
+    @Headers(LIBRARY_SOURCE)
+    @GET("v1/users/inventory/media/previouslyOwned")
+    suspend fun fetchPreviouslyOwned(@Query("page") page: Int, @Query("limit") limit: Int): PaginatedResponse<InventoryTitleDTO>
+
+    /** EP-040a: a removed copy back in the library. One already owned is `409 copy_still_owned`. */
+    @Headers(LIBRARY_SOURCE)
+    @POST("v1/users/inventory/media/restore")
+    suspend fun restoreItem(@Body body: RestoreInventoryItemPayload): InventoryMutationResponse
+
+    /** EP-041b: the discs gone from one copy's case, the whole set (LIB-14, DEC-34). */
+    @Headers(LIBRARY_SOURCE)
+    @PUT("v1/users/inventory/media/missing")
+    suspend fun updateMissing(@Body body: UpdateMissingFormatsPayload): InventoryMutationResponse
 
     @Headers(LIBRARY_SOURCE)
     @PUT("v1/users/inventory/media/update")
@@ -102,9 +126,22 @@ data class AddMediaItemToLibraryPayload(
     val alsoIncludes: List<String>? = null,
 )
 
-/** [mediaInventoryItemID] is the per-unit id, not the catalog title id. */
+/**
+ * [mediaInventoryItemID] is the per-unit id, not the catalog title id. [reason] is a
+ * `NoLongerOwnedReason` raw value; null leaves it out (the owner skipped it).
+ */
 @JsonClass(generateAdapter = true)
-data class RemoveMediaItemPayload(val mediaInventoryItemID: String)
+data class RemoveMediaItemPayload(val mediaInventoryItemID: String, val reason: String? = null)
+
+@JsonClass(generateAdapter = true)
+data class RestoreInventoryItemPayload(val mediaInventoryItemID: String)
+
+/**
+ * [missingFormats] is the whole set, `MediaFormat.raw` values; `[]` clears it. Each must be in
+ * the case (`400 format_not_in_case`), and not all of them (`400 all_formats_missing`).
+ */
+@JsonClass(generateAdapter = true)
+data class UpdateMissingFormatsPayload(val mediaInventoryItemID: String, val missingFormats: List<String>)
 
 @JsonClass(generateAdapter = true)
 data class UpdateInventoryItemPayload(

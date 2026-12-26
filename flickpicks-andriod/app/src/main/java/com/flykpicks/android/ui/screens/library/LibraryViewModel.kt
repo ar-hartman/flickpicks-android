@@ -7,9 +7,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flykpicks.android.api.userFacingMessage
 import com.flykpicks.android.model.LibraryItemImpl
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.store.LibraryState
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.store.RecommendationsStore
+import com.flykpicks.android.store.RemoveOutcome
+import com.flykpicks.android.ui.components.RemoveCopyText
+import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.util.GenreSection
 import com.flykpicks.android.util.groupByPrimaryGenre
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -43,6 +47,7 @@ fun librarySections(items: List<LibraryItemImpl>, query: String): List<LibrarySe
 class LibraryViewModel @Inject constructor(
     private val store: LibraryStore,
     private val recommendations: RecommendationsStore,
+    private val toastStore: ToastStore,
 ) : ViewModel() {
 
     val library: StateFlow<LibraryState> = store.state
@@ -73,11 +78,13 @@ class LibraryViewModel @Inject constructor(
         pendingRemoval = null
     }
 
-    fun confirmRemoval(): Job = viewModelScope.launch {
+    /** The answer to "Why is it leaving?" (LIB-14): the reason, or null when skipped. */
+    fun confirmRemoval(reason: NoLongerOwnedReason? = null): Job = viewModelScope.launch {
         val item = pendingRemoval ?: return@launch
         pendingRemoval = null
         try {
-            store.removeItem(item.id)
+            val outcome = store.removeItem(item.id, reason)
+            toastStore.show(if (outcome == RemoveOutcome.ALREADY_GONE) RemoveCopyText.GONE_ELSEWHERE else RemoveCopyText.toast(reason))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

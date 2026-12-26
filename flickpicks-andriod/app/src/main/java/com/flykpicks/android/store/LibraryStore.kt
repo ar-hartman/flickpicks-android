@@ -9,7 +9,9 @@ import com.flykpicks.android.model.LibraryTitleChange
 import com.flykpicks.android.model.MediaItemImpl
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.service.LibraryService
+import com.flykpicks.android.service.LibraryUpdateError
 import com.flykpicks.android.service.SubmissionPhotos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +46,18 @@ data class LibraryState(
     /** Whether any copy of the title owns the season. */
     fun isSeasonOwned(seasonNumber: Int, titleId: String): Boolean =
         items.any { it.titleId == titleId && it.ownsSeason(seasonNumber) }
+}
+
+/** What a removal did (EP-040). */
+enum class RemoveOutcome {
+    /** The server took it: the copy is kept as no longer owned (LIB-14). */
+    REMOVED,
+
+    /**
+     * `409 copy_no_longer_owned`: another device had already removed it. It is dropped from the
+     * library as a removal would (CLI-34 (4)), but this removal's reason wasn't recorded.
+     */
+    ALREADY_GONE,
 }
 
 /** Why a removal failed (iOS `LibraryRemoveError`). */
@@ -175,20 +189,45 @@ class LibraryStore @Inject constructor(
         formatRaw: String = format.raw,
         alsoIncludes: List<MediaFormat>? = null,
     ) {
-        mutate(PendingEdit.Update(itemId, format, condition, formatRaw, alsoIncludes)) {
+        mutate(PendingEdit.Update(itemId, format, condition, formatRaw, alsoIncludes), copyId = itemId) {
             libraryService.updateItem(itemId, format, condition, formatRaw, alsoIncludes)
         }
     }
 
     /**
-     * Hides the copy at once; a failure brings it back and throws a [LibraryRemoveError].
-     * [itemId] is [LibraryItemImpl.id] (one copy), not the title id.
+     * The discs gone from the copy's case (EP-041b), the whole set; empty clears it. Shown once
+     * the server answers. A copy another device removed is dropped, and the call throws
+     * [com.flykpicks.android.service.LibraryUpdateError.CopyNoLongerOwned], as every by-copy
+     * change here does.
      */
-    suspend fun removeItem(itemId: String) {
+    suspend fun updateMissingFormats(itemId: String, missing: List<MediaFormat>) {
+        mutate(edit = null, copyId = itemId) { libraryService.updateMissingFormats(itemId, missing) }
+    }
+
+    /**
+     * Brings back a copy the user removed (EP-040a): the server's answer is its title with the
+     * copy among the owned ones, put in place like any change. A copy another device restored
+     * first throws [com.flykpicks.android.service.LibraryRestoreError.AlreadyRestored] and
+     * changes nothing; [load] brings it.
+     */
+    suspend fun restoreItem(itemId: String) {
+        mutate(edit = null) { libraryService.restoreItem(itemId) }
+    }
+
+    /**
+     * Hides the copy at once; a failure brings it back and throws a [LibraryRemoveError].
+     * [itemId] is [LibraryItemImpl.id] (one copy), not the title id. [reason] is the owner's
+     * answer to "Why is it leaving?" (LIB-14), null when skipped. A copy another device already
+     * removed stays gone: [RemoveOutcome.ALREADY_GONE].
+     */
+    suspend fun removeItem(itemId: String, reason: NoLongerOwnedReason? = null): RemoveOutcome {
         try {
-            mutate(PendingEdit.Remove(itemId)) { libraryService.removeItem(itemId) }
+            mutate(PendingEdit.Remove(itemId), copyId = itemId) { libraryService.removeItem(itemId, reason) }
+            return RemoveOutcome.REMOVED
         } catch (e: CancellationException) {
             throw e
+        } catch (e: LibraryUpdateError.CopyNoLongerOwned) {
+            return RemoveOutcome.ALREADY_GONE
         } catch (e: ApiError.Http) {
             throw if (e.status == 400) LibraryRemoveError.CantRemove else LibraryRemoveError.Retryable
         } catch (e: Exception) {
@@ -201,7 +240,7 @@ class LibraryStore @Inject constructor(
      * [selectAllSeasons] gives the copy every season the catalog lists.
      */
     suspend fun updateOwnedSeasons(itemId: String, ownedSeasons: List<Int>?, selectAllSeasons: Boolean) {
-        mutate(edit = null) { libraryService.updateOwnedSeasons(itemId, ownedSeasons, selectAllSeasons) }
+        mutate(edit = null, copyId = itemId) { libraryService.updateOwnedSeasons(itemId, ownedSeasons, selectAllSeasons) }
     }
 
     /** One add (EP-039): see [LibraryService.addMediaItem] for what each piece means. */
@@ -266,10 +305,14 @@ class LibraryStore @Inject constructor(
      * Sends [request], whose result is the one title it changed. [edit], if any, is shown while
      * the request is in flight; dropping it on failure is the rollback.
      *
+     * [copyId] is the copy a by-copy change names. When the server says another device removed
+     * it ([LibraryUpdateError.CopyNoLongerOwned], LIB-14), the copy leaves the library as a change
+     * would, so a load in flight can't bring it back, and the error is still thrown.
+     *
      * The answer isn't the library, so it doesn't make the library loaded or clear a failed
      * load's message: a change made before the first load leaves only that title in [state].
      */
-    private suspend fun mutate(edit: PendingEdit?, request: suspend () -> LibraryTitleChange) {
+    private suspend fun mutate(edit: PendingEdit?, copyId: String? = null, request: suspend () -> LibraryTitleChange) {
         scope.async {
             val session = synchronized(lock) {
                 if (edit != null) {
@@ -281,19 +324,23 @@ class LibraryStore @Inject constructor(
             val change = try {
                 request()
             } catch (e: Throwable) {
-                synchronized(lock) {
-                    if (edit != null && session == this@LibraryStore.session) {
-                        pendingEdits = pendingEdits - edit
-                        publish()
-                    }
+                val dropped = synchronized(lock) {
+                    if (session != this@LibraryStore.session) return@synchronized null
+                    if (edit != null) pendingEdits = pendingEdits - edit
+                    val gone = if (e is LibraryUpdateError.CopyNoLongerOwned && copyId != null) withoutCopy(copyId) else null
+                    gone?.let(::acceptLocked)
+                    publish()
+                    gone
+                }
+                if (dropped != null) {
+                    _changes.tryEmit(Unit)
+                    _titleUpdates.tryEmit(dropped)
                 }
                 throw e
             }
             val applied = synchronized(lock) {
                 if (session != this@LibraryStore.session) return@synchronized false
-                serverItems = change.applyTo(serverItems)
-                changesDuringLoad?.add(change)
-                acceptedChanges[change.titleId] = (acceptedChanges[change.titleId] ?: 0) + 1
+                acceptLocked(change)
                 if (edit != null) pendingEdits = pendingEdits - edit
                 publish()
                 true
@@ -303,6 +350,22 @@ class LibraryStore @Inject constructor(
                 _titleUpdates.tryEmit(change)
             }
         }.await()
+    }
+
+    /** Call with [lock] held. Puts a change the server accepted into the list. */
+    private fun acceptLocked(change: LibraryTitleChange) {
+        serverItems = change.applyTo(serverItems)
+        changesDuringLoad?.add(change)
+        acceptedChanges[change.titleId] = (acceptedChanges[change.titleId] ?: 0) + 1
+    }
+
+    /**
+     * Call with [lock] held. The change of [copyId] leaving its title, the title's other copies as
+     * held; null when the copy isn't held.
+     */
+    private fun withoutCopy(copyId: String): LibraryTitleChange? {
+        val titleId = serverItems.firstOrNull { it.id == copyId }?.titleId ?: return null
+        return LibraryTitleChange(titleId, serverItems.filter { it.titleId == titleId && it.id != copyId })
     }
 
     /** Call with [lock] held. */

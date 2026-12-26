@@ -344,8 +344,10 @@ class LibraryScreensTest {
         assertEquals(1, saves)
 
         compose.onNodeWithText("Remove from library").performClick()
-        assertEquals("removal waits for the confirmation", 0, removals)
-        compose.onNodeWithText("Remove").performClick()
+        assertEquals("removal waits for the answer to why", 0, removals)
+        // CLI-63: the reasons are the confirmation; the skip removes without one.
+        compose.onNodeWithText("Why is it leaving? It moves to Previously Owned, where you can restore it.").assertIsDisplayed()
+        compose.onNodeWithText("Remove Without a Reason").performClick()
         assertEquals(1, removals)
     }
 

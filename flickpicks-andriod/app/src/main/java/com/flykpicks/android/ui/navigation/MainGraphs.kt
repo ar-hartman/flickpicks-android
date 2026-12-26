@@ -16,6 +16,7 @@ import com.flykpicks.android.ui.navigation.NavRoutes.Companion.ARG_SEASON
 import com.flykpicks.android.ui.screens.library.LibraryItemDetailScreen
 import com.flykpicks.android.ui.screens.library.LibraryItemDetailViewModel
 import com.flykpicks.android.ui.screens.library.LibraryScreen
+import com.flykpicks.android.ui.screens.library.PreviouslyOwnedScreen
 import com.flykpicks.android.ui.screens.insights.CollectionInsightsScreen
 import com.flykpicks.android.ui.screens.insights.SellerDashboardScreen
 import com.flykpicks.android.ui.screens.library.TVSeasonDetailScreen
@@ -45,7 +46,11 @@ fun NavGraphBuilder.libraryGraph(nav: NavController) {
             LibraryScreen(
                 viewModel = hiltViewModel(),
                 onOpenTitle = { titleId -> nav.navigateFrom(entry, NavRoutes.LibraryDetail.build(titleId)) },
+                onOpenPreviouslyOwned = { nav.navigateFrom(entry, NavRoutes.PreviouslyOwned.route) },
             )
+        }
+        composable(NavRoutes.PreviouslyOwned.route) { entry ->
+            PreviouslyOwnedScreen(viewModel = hiltViewModel(), onBack = { nav.popFrom(entry) })
         }
         composable(NavRoutes.LibraryDetail.route) { entry ->
             val viewModel: LibraryItemDetailViewModel = hiltViewModel()

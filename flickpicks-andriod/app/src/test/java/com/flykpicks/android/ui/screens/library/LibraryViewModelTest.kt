@@ -20,6 +20,10 @@ import com.flykpicks.android.testing.heatChangedJson
 import com.flykpicks.android.testing.libraryPageJson
 import com.flykpicks.android.testing.path
 import com.flykpicks.android.testing.twinPeaksJson
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
+import com.flykpicks.android.testing.mutationJson
+import com.flykpicks.android.ui.components.ToastMessage
+import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.util.primaryGenre
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +67,9 @@ class LibraryViewModelTest {
 
     private val stores by lazy { TestStores(net, appScope) }
 
-    private fun viewModel() = LibraryViewModel(stores.library, stores.recommendations)
+    private val toasts by lazy { ToastStore(appScope) }
+
+    private fun viewModel() = LibraryViewModel(stores.library, stores.recommendations, toasts)
 
     private fun loadedViewModel() = viewModel().also {
         routes.on(LIBRARY_PATH, json(libraryPageJson(heatJson(), twinPeaksJson())))
@@ -199,5 +205,43 @@ class LibraryViewModelTest {
 
         vm.dismissRemovalError()
         assertNull(vm.removalError)
+    }
+
+    /** CLI-63: the dialog's answer goes as EP-040's `reason`, and the toast says where it went. */
+    @Test
+    fun aRemovalsReason_isSent_andTheToastSaysWhereTheCopyWent() {
+        val vm = loadedViewModel()
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)), json(mutationJson("heat", title = null)))
+
+        vm.requestRemoval(vm.library.value.item("heat-dvd")!!)
+        runBlocking { vm.confirmRemoval(NoLongerOwnedReason.GAVE_AWAY).join() }
+        assertEquals(ToastMessage("Moved to Previously Owned"), toasts.current.value)
+
+        vm.requestRemoval(vm.library.value.item("heat-bluray")!!)
+        runBlocking { vm.confirmRemoval(NoLongerOwnedReason.ADDED_BY_MISTAKE).join() }
+        assertEquals("a mistake isn't listed as previously owned", ToastMessage("Removed from library"), toasts.current.value)
+
+        assertEquals(
+            listOf(
+                """{"mediaInventoryItemID":"heat-dvd","reason":"GAVE_AWAY"}""",
+                """{"mediaInventoryItemID":"heat-bluray","reason":"ADDED_BY_MISTAKE"}""",
+            ),
+            routes.requestsTo(LIBRARY_REMOVE_PATH).map { it.body!!.utf8() },
+        )
+        assertEquals(listOf("peaks-bluray"), vm.ids)
+    }
+
+    /** CLI-63: a copy another device removed first is gone here too, without an error. */
+    @Test
+    fun aCopyAlreadyRemovedElsewhere_leavesTheLibrary_andSaysSo() {
+        val vm = loadedViewModel()
+        routes.on(LIBRARY_REMOVE_PATH, errorJson(409, "copy_no_longer_owned", "That copy is no longer owned."))
+
+        vm.requestRemoval(vm.library.value.item("heat-dvd")!!)
+        runBlocking { vm.confirmRemoval(NoLongerOwnedReason.SOLD).join() }
+
+        assertNull(vm.removalError)
+        assertEquals(ToastMessage("This copy was removed on another device."), toasts.current.value)
+        assertEquals(listOf("heat-bluray", "peaks-bluray"), vm.ids)
     }
 }

@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.flykpicks.android.model.BarcodeDisputeDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.ui.screens.search.CaseAnswer
 import com.flykpicks.android.ui.screens.search.CaseFormatsQuestion
 import com.flykpicks.android.ui.screens.search.inTierOrder
@@ -95,13 +97,55 @@ data class EditLibraryItemState(
      * shown read-only with a link to dispute them, and only its condition can change here.
      */
     val scanned: ScannedCopyDetails? = null,
+    /** The discs flagged gone from the case as saved (LIB-14, DEC-34), in tier order. */
+    val currentMissing: List<MediaFormat> = emptyList(),
+    /** The switches turned on under "Missing from the case". Only those in [caseFormats] count. */
+    val missing: Set<MediaFormat> = currentMissing.toSet(),
+    /** The title's other copies, which stay when this one is removed (iOS's wording). */
+    val otherCopies: Int = 0,
 ) {
-    val hasChanges: Boolean
+    /** Format, case or condition differ from the copy's: Save sends EP-041. */
+    val copyChanged: Boolean
         get() = format != currentFormat || condition != currentCondition || (scanned == null && alsoIncludes != inTierOrder(currentAlsoIncludes))
+
+    /**
+     * Every format in the case Save would leave, main disc first (CLI-34 (3)): a scanned copy's is
+     * its release's; a hand-added copy's is the one picked on the sheet, so the switches follow an
+     * unsaved change. Empty for "Not sure".
+     */
+    val caseFormats: List<MediaFormat>
+        get() {
+            val main = if (scanned != null) currentFormat else format
+            if (!main.isKnown) return emptyList()
+            val others = if (scanned != null) currentAlsoIncludes else case.alsoIncludes(format)
+            return inTierOrder(others.filter { it.isKnown }.toSet() + main)
+        }
+
+    /** A case of one format has no switches: giving up its disc is a removal. */
+    val showsMissing: Boolean get() = caseFormats.size >= 2
+
+    /** What Save sends to EP-041b: the switches on, within the case, in tier order. */
+    val missingToSend: List<MediaFormat> get() = caseFormats.filter { it in missing }
+
+    /**
+     * Whether Save sends EP-041b: the set differs from the saved one trimmed to the case being
+     * saved, as the server trims it on EP-041.
+     */
+    val missingChanged: Boolean get() = missingToSend != caseFormats.filter { it in currentMissing }
+
+    /** Every disc flagged: the server refuses it (`all_formats_missing`), so Save waits. */
+    val allMissing: Boolean get() = showsMissing && missingToSend.size == caseFormats.size
+
+    val hasChanges: Boolean get() = copyChanged || missingChanged
     val isBusy: Boolean get() = isSaving || isRemoving || scanned?.isPreparingDispute == true
 
-    /** A "Yes" with no format picked under it holds Save, as in the add sheet. */
-    val canSave: Boolean get() = hasChanges && !isBusy && (scanned != null || case.isComplete)
+    /**
+     * A "Yes" with no format picked under it holds Save, as in the add sheet, and so does every
+     * disc flagged missing.
+     */
+    val canSave: Boolean get() = hasChanges && !isBusy && (scanned != null || case.isComplete) && !allMissing
+
+    fun togglingMissing(format: MediaFormat) = copy(missing = if (format in missing) missing - format else missing + format)
 
     /**
      * What Save sends as `alsoIncludes`. A copy added by hand always sends its answer, `[]` for
@@ -129,9 +173,9 @@ data class ScannedCopyDetails(
 private val SheetCardShape = RoundedCornerShape(14.dp)
 
 /**
- * Change a copy's format or condition, or remove it (iOS `EditLibraryItemSheet`, blueprint
- * §11.18). [onRemove] is called once the user has confirmed. The sheet can't be dismissed while
- * a save or removal is in flight.
+ * Change a copy's format, condition or missing discs, or remove it (iOS `EditLibraryItemSheet`,
+ * blueprint §11.18). [onRemove] is called once the user has said why (or skipped it): the reason,
+ * or null. The sheet can't be dismissed while a save or removal is in flight.
  */
 @Composable
 fun EditLibraryItemSheet(
@@ -140,12 +184,13 @@ fun EditLibraryItemSheet(
     onConditionChange: (ItemCondition) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: (NoLongerOwnedReason?) -> Unit,
     onDispute: () -> Unit = {},
     onCaseChange: (CaseAnswer) -> Unit = {},
+    onMissingToggle: (MediaFormat) -> Unit = {},
 ) {
     GroupedSheet(isBusy = state.isBusy, onDismiss = onCancel) {
-        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove, onDispute, onCaseChange)
+        EditLibraryItemContent(state, onFormatChange, onConditionChange, onSave, onCancel, onRemove, onDispute, onCaseChange, onMissingToggle)
     }
 }
 
@@ -174,9 +219,10 @@ private fun EditLibraryItemContent(
     onConditionChange: (ItemCondition) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: (NoLongerOwnedReason?) -> Unit,
     onDispute: () -> Unit = {},
     onCaseChange: (CaseAnswer) -> Unit = {},
+    onMissingToggle: (MediaFormat) -> Unit = {},
 ) {
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     val scanned = state.scanned
@@ -219,6 +265,10 @@ private fun EditLibraryItemContent(
             )
         }
 
+        if (state.showsMissing) {
+            MissingDiscsCard(state, onMissingToggle, onRemoveInstead = { confirmingRemoval = true })
+        }
+
         if (scanned != null) {
             DisputeSection(scanned.openDispute, scanned.isPreparingDispute, onDispute, Modifier.fillMaxWidth())
         }
@@ -253,7 +303,11 @@ private fun EditLibraryItemContent(
                     }
                     Icon(Icons.Outlined.Delete, contentDescription = null, tint = FlykColors.DangerRed, modifier = Modifier.size(18.dp))
                     Text(
-                        if (state.isRemoving) "Removing..." else "Remove from library",
+                        when {
+                            state.isRemoving -> "Removing..."
+                            state.otherCopies > 0 -> "Remove this copy"
+                            else -> "Remove from library"
+                        },
                         style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold),
                         color = FlykColors.DangerRed,
                     )
@@ -271,17 +325,69 @@ private fun EditLibraryItemContent(
     }
 
     if (confirmingRemoval) {
-        AlertDialog(
-            onDismissRequest = { confirmingRemoval = false },
-            title = { Text("Remove this item from your library?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmingRemoval = false
-                    onRemove()
-                }) { Text("Remove", color = FlykColors.DangerRed) }
+        RemoveCopyDialog(
+            title = RemoveCopyText.title(state.otherCopies),
+            message = RemoveCopyText.sheetMessage(state.otherCopies),
+            onRemove = { reason ->
+                confirmingRemoval = false
+                onRemove(reason)
             },
-            dismissButton = { TextButton(onClick = { confirmingRemoval = false }) { Text("Cancel") } },
+            onCancel = { confirmingRemoval = false },
         )
+    }
+}
+
+/** CLI-34 (3)'s words, the same on iOS. */
+object MissingDiscsText {
+    const val HEADING = "Missing from the case"
+    const val HINT = "Turn on any disc or code that’s no longer in the case."
+    const val ALL_MISSING = "Every disc is flagged missing. If nothing is left in the case, remove the copy instead."
+    const val REMOVE_INSTEAD = "Remove Instead"
+}
+
+/**
+ * A switch per format in the case, on for a disc gone from it (EP-041b), and, with every one on,
+ * the note that points at removing the copy instead.
+ */
+@Composable
+private fun MissingDiscsCard(state: EditLibraryItemState, onToggle: (MediaFormat) -> Unit, onRemoveInstead: () -> Unit) {
+    Column(Modifier.fillMaxWidth().sheetCard().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            MissingDiscsText.HEADING,
+            modifier = Modifier.semantics { heading() },
+            style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold),
+            color = FlykColors.Ink,
+        )
+        state.caseFormats.forEach { format ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = format in state.missing,
+                        enabled = !state.isBusy,
+                        role = Role.Switch,
+                        onValueChange = { onToggle(format) },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(format.displayName, Modifier.weight(1f), style = FlykType.Subheadline, color = FlykColors.Ink)
+                // The row carries the toggle, so the switch itself takes no clicks of its own.
+                Switch(checked = format in state.missing, onCheckedChange = null, enabled = !state.isBusy)
+            }
+        }
+        Text(MissingDiscsText.HINT, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
+        if (state.allMissing) {
+            Text(MissingDiscsText.ALL_MISSING, style = FlykType.Footnote, color = FlykColors.DangerRed)
+            if (state.canRemove) {
+                TextButton(onClick = onRemoveInstead, enabled = !state.isBusy) {
+                    Text(
+                        MissingDiscsText.REMOVE_INSTEAD,
+                        style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold),
+                        color = FlykColors.DangerRed,
+                    )
+                }
+            }
+        }
     }
 }
 

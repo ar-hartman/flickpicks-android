@@ -14,14 +14,18 @@ import com.flykpicks.android.model.SeasonSummaryDTO
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.model.summary
 import com.flykpicks.android.service.AssetService
 import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.EditionService
+import com.flykpicks.android.service.LibraryUpdateError
 import com.flykpicks.android.store.EditionTagStore
 import com.flykpicks.android.store.LibraryState
 import com.flykpicks.android.store.LibraryStore
+import com.flykpicks.android.store.RemoveOutcome
 import com.flykpicks.android.ui.components.EditLibraryItemState
+import com.flykpicks.android.ui.components.RemoveCopyText
 import com.flykpicks.android.ui.components.ScannedCopyDetails
 import com.flykpicks.android.ui.components.ToastStore
 import com.flykpicks.android.ui.navigation.NavRoutes
@@ -201,6 +205,8 @@ class LibraryItemDetailViewModel @Inject constructor(
             sheet = EditLibraryItemState(
                 title, posterUrl, copy.format, copy.condition,
                 currentAlsoIncludes = copy.alsoIncludes, canRemove = canRemove, scanned = scannedDetails(copy),
+                currentMissing = copy.missingFormats,
+                otherCopies = store.state.value.items(titleId).count { it.id != copy.id },
             ),
             copy = copy,
         )
@@ -232,34 +238,60 @@ class LibraryItemDetailViewModel @Inject constructor(
 
     fun selectCondition(condition: ItemCondition) = updateSheet { it.copy(condition = condition) }
 
+    /** A switch under "Missing from the case" (LIB-14, DEC-34): sent with Save. */
+    fun toggleMissing(format: MediaFormat) = updateSheet { it.togglingMissing(format) }
+
     fun cancelEdit() {
         edit = null
     }
 
+    /**
+     * EP-041 when the format, case or condition changed, then EP-041b when the missing discs did
+     * (CLI-34 (3)), each answer put in place as it arrives. After the first is in, the sheet takes
+     * it as saved, so a retry of a failed second sends only the second. A copy another device
+     * removed closes the sheet and says so.
+     */
     fun saveEdit(): Job = viewModelScope.launch {
         val editing = edit ?: return@launch
-        if (!editing.sheet.canSave) return@launch
+        val sheet = editing.sheet
+        if (!sheet.canSave) return@launch
         updateSheet(editing.itemId) { it.copy(isSaving = true, errorMessage = null) }
         // A scanned copy's format can't change, so it goes back as the server gave it.
-        val formatRaw = editing.copy?.takeIf { editing.sheet.scanned != null }?.formatRaw ?: editing.sheet.format.raw
+        val formatRaw = editing.copy?.takeIf { sheet.scanned != null }?.formatRaw ?: sheet.format.raw
         try {
-            store.updateItem(editing.itemId, editing.sheet.format, editing.sheet.condition, formatRaw, editing.sheet.alsoIncludes)
+            if (sheet.copyChanged) {
+                store.updateItem(editing.itemId, sheet.format, sheet.condition, formatRaw, sheet.alsoIncludes)
+                updateSheet(editing.itemId) {
+                    it.copy(
+                        currentFormat = sheet.format,
+                        currentCondition = sheet.condition,
+                        currentAlsoIncludes = sheet.alsoIncludes ?: it.currentAlsoIncludes,
+                        currentMissing = it.caseFormats.filter { format -> format in it.currentMissing },
+                    )
+                }
+            }
+            if (sheet.missingChanged) store.updateMissingFormats(editing.itemId, sheet.missingToSend)
             closeSheet(editing.itemId)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: LibraryUpdateError.CopyNoLongerOwned) {
+            closeSheet(editing.itemId)
+            toastStore.show(e.userMessage)
         } catch (e: Exception) {
             updateSheet(editing.itemId) { it.copy(isSaving = false, errorMessage = e.userFacingMessage) }
         }
     }
 
-    /** Removes the copy being edited. When it was the title's last, the screen closes itself. */
-    fun removeEdited(): Job = viewModelScope.launch {
+    /**
+     * Removes the copy being edited, with the owner's [reason] (null when skipped). When it was
+     * the title's last, the screen closes itself.
+     */
+    fun removeEdited(reason: NoLongerOwnedReason? = null): Job = viewModelScope.launch {
         val editing = edit ?: return@launch
         if (editing.sheet.isBusy) return@launch
         updateSheet(editing.itemId) { it.copy(isRemoving = true, errorMessage = null) }
         try {
-            store.removeItem(editing.itemId)
-            toastStore.show("Removed from library")
+            toastStore.show(removalToast(store.removeItem(editing.itemId, reason), reason))
             closeSheet(editing.itemId)
         } catch (e: CancellationException) {
             throw e
@@ -368,12 +400,13 @@ class LibraryItemDetailViewModel @Inject constructor(
         pendingCopyRemoval = null
     }
 
-    fun confirmCopyRemoval(): Job {
+    /** The answer to "Why is it leaving?" for the copy losing its last season; null skips the reason. */
+    fun confirmCopyRemoval(reason: NoLongerOwnedReason? = null): Job {
         val itemId = pendingCopyRemoval
         pendingCopyRemoval = null
         return updateSeasons {
             if (itemId == null) return@updateSeasons
-            store.removeItem(itemId)
+            toastStore.show(removalToast(store.removeItem(itemId, reason), reason))
             seasonScreenShouldClose = true
         }
     }
@@ -393,12 +426,19 @@ class LibraryItemDetailViewModel @Inject constructor(
             change()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: LibraryUpdateError.CopyNoLongerOwned) {
+            // The store has dropped the copy; there is nothing to retry.
+            toastStore.show(e.userMessage)
         } catch (e: Exception) {
             updateError = e.userFacingMessage
         } finally {
             isUpdating = false
         }
     }
+
+    /** What a removal says once the server has it (CLI-34). */
+    private fun removalToast(outcome: RemoveOutcome, reason: NoLongerOwnedReason?): String =
+        if (outcome == RemoveOutcome.ALREADY_GONE) RemoveCopyText.GONE_ELSEWHERE else RemoveCopyText.toast(reason)
 
     private companion object {
         /** When the read finds no copy left, as after a removal on another device. */

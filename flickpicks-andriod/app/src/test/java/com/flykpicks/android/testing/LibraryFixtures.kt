@@ -17,6 +17,12 @@ data class TestCopy(
     val alsoIncludes: String = "[]",
     /** The release's `EditionDTO`, as JSON. */
     val releaseEdition: String = "null",
+    /** `MediaFormat` tokens flagged gone from the case, as a JSON array (LIB-14). */
+    val missingFormats: String = "[]",
+    /** EP-040b's removal date, as JSON (LIB-14). */
+    val noLongerOwnedAt: String = "null",
+    /** EP-040b's reason, as JSON (LIB-14). */
+    val noLongerOwnedReason: String = "null",
 )
 
 /**
@@ -33,13 +39,13 @@ fun inventoryTitleJson(
     val copiesJson = copies.joinToString(",") { copy ->
         """
         {
-          "format": "${copy.format}", "alsoIncludes": ${copy.alsoIncludes}, "missingFormats": [], "condition": "${copy.condition}",
+          "format": "${copy.format}", "alsoIncludes": ${copy.alsoIncludes}, "missingFormats": ${copy.missingFormats}, "condition": "${copy.condition}",
           "appraisalValue": 12.5, "appraisalSource": "${copy.appraisalSource}",
           "mediaReleaseId": ${copy.mediaReleaseId?.let { "\"$it\"" } ?: "null"},
           "addedVia": "${copy.addedVia}", "openDispute": ${copy.openDispute}, "releaseEdition": ${copy.releaseEdition}, "quantity": 1,
           "units": [{"mediaInventoryItemId": "${copy.id}", "ownedSeasons": ${copy.seasons ?: "null"},
                      "dateAdded": "2026-02-01T00:00:00Z", "editionOverride": null,
-                     "noLongerOwnedAt": null, "noLongerOwnedReason": null}]
+                     "noLongerOwnedAt": ${copy.noLongerOwnedAt}, "noLongerOwnedReason": ${copy.noLongerOwnedReason}}]
         }
         """
     }
@@ -81,6 +87,9 @@ const val LIBRARY_REMOVE_PATH = "v1/users/inventory/media/remove"
 const val LIBRARY_UPDATE_PATH = "v1/users/inventory/media/update"
 const val LIBRARY_SEASONS_PATH = "v1/users/inventory/media/seasons"
 const val LIBRARY_ADD_PATH = "v1/users/inventory/media/add"
+const val LIBRARY_RESTORE_PATH = "v1/users/inventory/media/restore"
+const val LIBRARY_MISSING_PATH = "v1/users/inventory/media/missing"
+const val PREVIOUSLY_OWNED_PATH = "v1/users/inventory/media/previouslyOwned"
 
 /** One owned title's read, the library's view of it (CLI-59). */
 fun libraryTitlePath(titleId: String) = "$LIBRARY_PATH/$titleId"

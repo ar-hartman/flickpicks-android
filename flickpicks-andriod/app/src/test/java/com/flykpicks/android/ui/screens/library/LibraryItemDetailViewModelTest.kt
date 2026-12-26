@@ -3,6 +3,7 @@ package com.flykpicks.android.ui.screens.library
 import androidx.lifecycle.SavedStateHandle
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.service.AssetService
 import com.flykpicks.android.service.BarcodeService
 import com.flykpicks.android.service.EditionService
@@ -13,6 +14,7 @@ import com.flykpicks.android.store.GenreStore
 import com.flykpicks.android.store.LibraryStore
 import com.flykpicks.android.testing.HEAT_BLURAY
 import com.flykpicks.android.testing.HEAT_DVD
+import com.flykpicks.android.testing.LIBRARY_MISSING_PATH
 import com.flykpicks.android.testing.LIBRARY_PATH
 import com.flykpicks.android.testing.LIBRARY_REMOVE_PATH
 import com.flykpicks.android.testing.LIBRARY_SEASONS_PATH
@@ -475,7 +477,8 @@ class LibraryItemDetailViewModelTest {
         vm.removeEdited().await()
 
         assertNull(vm.edit)
-        assertEquals(ToastMessage("Removed from library"), toasts.current.value)
+        assertEquals("a removal skipping the reason sends none", """{"mediaInventoryItemID":"heat-dvd"}""", routes.bodyOf(LIBRARY_REMOVE_PATH))
+        assertEquals(ToastMessage("Moved to Previously Owned"), toasts.current.value)
         assertEquals(listOf("heat-bluray"), vm.library.value.items(forTitleId = "heat").map { it.id })
         assertFalse(vm.isBusy)
     }
@@ -841,5 +844,200 @@ class LibraryItemDetailViewModelTest {
 
         eventually { vm.isGone(vm.library.value) }
         assertEquals(1, vm.library.value.items("heat2").size)
+    }
+
+    // MARK: Missing discs, removal reasons and copies removed elsewhere (CLI-63)
+
+    private val heatCombo = HEAT_DVD.copy(format = "FOUR_K_ULTRA_HD", alsoIncludes = """["BLURAY","DIGITAL"]""")
+    private val copyGone = errorJson(409, "copy_no_longer_owned", "That copy is no longer owned.")
+
+    @Test
+    fun aComboCopysSheet_hasASwitchPerFormat_andSaveSendsOnlyTheMissingSet() {
+        loadLibrary(heatJson(heatCombo, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_MISSING_PATH, json(heatChangedJson(heatCombo.copy(missingFormats = """["DIGITAL"]"""), HEAT_BLURAY)))
+
+        vm.startEditing(copy("heat-dvd"))
+        val sheet = vm.edit!!.sheet
+        assertTrue(sheet.showsMissing)
+        assertEquals(listOf(MediaFormat.UHD_4K, MediaFormat.BLURAY, MediaFormat.DIGITAL), sheet.caseFormats)
+        assertEquals("the title's other copy stays", 1, sheet.otherCopies)
+        vm.toggleMissing(MediaFormat.DIGITAL)
+        assertTrue(vm.edit!!.sheet.hasChanges)
+        vm.saveEdit().await()
+
+        assertNull(vm.edit)
+        assertTrue("the format and condition didn't change", routes.requestsTo(LIBRARY_UPDATE_PATH).isEmpty())
+        assertEquals("""{"mediaInventoryItemID":"heat-dvd","missingFormats":["DIGITAL"]}""", routes.bodyOf(LIBRARY_MISSING_PATH))
+        assertEquals("Digital missing", copy("heat-dvd").missingLine)
+    }
+
+    @Test
+    fun aSingleFormatCopy_hasNoSwitches() {
+        loadLibrary()
+        val vm = viewModel("heat")
+        vm.startEditing(copy("heat-dvd"))
+        assertFalse(vm.edit!!.sheet.showsMissing)
+    }
+
+    @Test
+    fun aConditionAndAMissingDisc_sendTheUpdateFirst_thenTheMissingSet() {
+        loadLibrary(heatJson(heatCombo, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(heatCombo.copy(condition = "ACCEPTABLE"), HEAT_BLURAY)))
+        routes.on(LIBRARY_MISSING_PATH, json(heatChangedJson(heatCombo.copy(condition = "ACCEPTABLE", missingFormats = """["BLURAY"]"""), HEAT_BLURAY)))
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.selectCondition(ItemCondition.ACCEPTABLE)
+        vm.toggleMissing(MediaFormat.BLURAY)
+        vm.saveEdit().await()
+
+        assertEquals(listOf(LIBRARY_UPDATE_PATH, LIBRARY_MISSING_PATH), routes.paths().filter { it == LIBRARY_UPDATE_PATH || it == LIBRARY_MISSING_PATH })
+        assertEquals("""{"mediaInventoryItemID":"heat-dvd","missingFormats":["BLURAY"]}""", routes.bodyOf(LIBRARY_MISSING_PATH))
+        assertEquals(ItemCondition.ACCEPTABLE, copy("heat-dvd").condition)
+        assertEquals("Blu-Ray missing", copy("heat-dvd").missingLine)
+    }
+
+    @Test
+    fun aFailedMissingSet_afterTheUpdateWentThrough_retriesOnlyTheMissingSet() {
+        loadLibrary(heatJson(heatCombo, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(heatCombo.copy(condition = "ACCEPTABLE"), HEAT_BLURAY)))
+        routes.on(LIBRARY_MISSING_PATH, status(500), json(heatChangedJson(heatCombo.copy(condition = "ACCEPTABLE", missingFormats = """["BLURAY"]"""), HEAT_BLURAY)))
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.selectCondition(ItemCondition.ACCEPTABLE)
+        vm.toggleMissing(MediaFormat.BLURAY)
+        vm.saveEdit().await()
+        assertTrue(vm.edit!!.sheet.errorMessage != null)
+        assertFalse("the update is in", vm.edit!!.sheet.copyChanged)
+        assertTrue(vm.edit!!.sheet.canSave)
+
+        vm.saveEdit().await()
+
+        assertNull(vm.edit)
+        assertEquals(1, routes.requestsTo(LIBRARY_UPDATE_PATH).size)
+        assertEquals(2, routes.requestsTo(LIBRARY_MISSING_PATH).size)
+    }
+
+    /** The switches follow the case on the sheet; the saved set is read against the case being saved. */
+    @Test
+    fun aCaseCutToOneFormat_dropsItsSwitches_andSendsNoMissingSet() {
+        val flagged = HEAT_DVD.copy(format = "BLURAY", alsoIncludes = """["DVD"]""", missingFormats = """["DVD"]""")
+        loadLibrary(heatJson(flagged, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, json(heatChangedJson(flagged.copy(alsoIncludes = "[]", missingFormats = "[]"), HEAT_BLURAY)))
+
+        assertEquals("DVD missing", copy("heat-dvd").missingLine)
+        vm.startEditing(copy("heat-dvd"))
+        assertEquals(setOf(MediaFormat.DVD), vm.edit!!.sheet.missing)
+        vm.answerCase(vm.edit!!.sheet.case.answering(false))
+        val sheet = vm.edit!!.sheet
+        assertFalse(sheet.showsMissing)
+        assertFalse("the server trims the set itself", sheet.missingChanged)
+        vm.saveEdit().await()
+
+        assertEquals(1, routes.requestsTo(LIBRARY_UPDATE_PATH).size)
+        assertTrue(routes.requestsTo(LIBRARY_MISSING_PATH).isEmpty())
+    }
+
+    @Test
+    fun everyFormatFlagged_holdsTheSave() {
+        loadLibrary(heatJson(HEAT_DVD.copy(format = "BLURAY", alsoIncludes = """["DVD"]"""), HEAT_BLURAY))
+        val vm = viewModel("heat")
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.toggleMissing(MediaFormat.BLURAY)
+        assertTrue(vm.edit!!.sheet.canSave)
+        vm.toggleMissing(MediaFormat.DVD)
+        val sheet = vm.edit!!.sheet
+        assertTrue(sheet.allMissing)
+        assertFalse(sheet.canSave)
+        vm.saveEdit().await()
+
+        assertTrue(routes.requestsTo(LIBRARY_MISSING_PATH).isEmpty())
+        assertTrue("the sheet stays, offering Remove Instead", vm.edit != null)
+    }
+
+    @Test
+    fun aScannedCombo_takesTheSwitchesToo_andSendsNoUpdate() {
+        val scanned = heatCombo.copy(addedVia = "SCAN", mediaReleaseId = "rel-1")
+        loadLibrary(heatJson(scanned, HEAT_BLURAY))
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_MISSING_PATH, json(heatChangedJson(scanned.copy(missingFormats = """["DIGITAL"]"""), HEAT_BLURAY)))
+
+        vm.startEditing(copy("heat-dvd"))
+        assertEquals(listOf(MediaFormat.UHD_4K, MediaFormat.BLURAY, MediaFormat.DIGITAL), vm.edit!!.sheet.caseFormats)
+        vm.toggleMissing(MediaFormat.DIGITAL)
+        vm.saveEdit().await()
+
+        assertTrue(routes.requestsTo(LIBRARY_UPDATE_PATH).isEmpty())
+        assertEquals("""{"mediaInventoryItemID":"heat-dvd","missingFormats":["DIGITAL"]}""", routes.bodyOf(LIBRARY_MISSING_PATH))
+    }
+
+    @Test
+    fun aSaveOfACopyRemovedOnAnotherDevice_closesTheSheet_dropsTheCopy_andSaysSo() {
+        loadLibrary()
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_UPDATE_PATH, copyGone)
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.selectCondition(ItemCondition.ACCEPTABLE)
+        vm.saveEdit().await()
+
+        assertNull(vm.edit)
+        assertEquals(ToastMessage("This copy was removed on another device."), toasts.current.value)
+        assertEquals(listOf("heat-bluray"), vm.library.value.items(forTitleId = "heat").map { it.id })
+    }
+
+    @Test
+    fun removingWithAReason_sendsIt_andAMistakeSaysRemovedFromLibrary() {
+        loadLibrary()
+        val vm = viewModel("heat")
+        routes.on(LIBRARY_REMOVE_PATH, json(heatChangedJson(HEAT_BLURAY)), json(mutationJson("heat", title = null)))
+
+        vm.startEditing(copy("heat-dvd"))
+        vm.removeEdited(NoLongerOwnedReason.TRADED).await()
+        assertEquals(ToastMessage("Moved to Previously Owned"), toasts.current.value)
+
+        vm.startEditing(copy("heat-bluray"))
+        assertEquals("the last copy has no others", 0, vm.edit!!.sheet.otherCopies)
+        vm.removeEdited(NoLongerOwnedReason.ADDED_BY_MISTAKE).await()
+        assertEquals(ToastMessage("Removed from library"), toasts.current.value)
+
+        assertEquals(
+            listOf(
+                """{"mediaInventoryItemID":"heat-dvd","reason":"TRADED"}""",
+                """{"mediaInventoryItemID":"heat-bluray","reason":"ADDED_BY_MISTAKE"}""",
+            ),
+            routes.requestsTo(LIBRARY_REMOVE_PATH).map { it.body!!.utf8() },
+        )
+    }
+
+    @Test
+    fun aCopysLastSeason_removedWithAReason_sendsIt() {
+        loadLibrary(twinPeaksJson(PEAKS_BLURAY.copy(seasons = listOf(2))))
+        val vm = peaks()
+        routes.on(LIBRARY_REMOVE_PATH, json(mutationJson("peaks", title = null)))
+
+        vm.removeSeason(copy("peaks-bluray"), 2)
+        vm.confirmCopyRemoval(NoLongerOwnedReason.DAMAGED).await()
+
+        assertEquals("""{"mediaInventoryItemID":"peaks-bluray","reason":"DAMAGED"}""", routes.bodyOf(LIBRARY_REMOVE_PATH))
+        assertEquals(ToastMessage("Moved to Previously Owned"), toasts.current.value)
+        assertTrue(vm.seasonScreenShouldClose)
+    }
+
+    @Test
+    fun aSeasonChangeToACopyRemovedElsewhere_saysSo_withoutTheErrorDialog() {
+        loadLibrary(heatJson(), twinPeaksJson(PEAKS_BLURAY))
+        val vm = peaks()
+        routes.on(LIBRARY_SEASONS_PATH, copyGone)
+
+        vm.addSeason(copy("peaks-bluray"), 3).await()
+
+        assertNull(vm.updateError)
+        assertEquals(ToastMessage("This copy was removed on another device."), toasts.current.value)
+        assertTrue(vm.library.value.items(forTitleId = "peaks").isEmpty())
     }
 }

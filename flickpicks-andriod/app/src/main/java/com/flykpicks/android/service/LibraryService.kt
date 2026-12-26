@@ -6,13 +6,18 @@ import com.flykpicks.android.api.endpoints.AddMediaItemToLibraryPayload
 import com.flykpicks.android.api.endpoints.FlykSource
 import com.flykpicks.android.api.endpoints.LibraryApi
 import com.flykpicks.android.api.endpoints.RemoveMediaItemPayload
+import com.flykpicks.android.api.endpoints.RestoreInventoryItemPayload
+import com.flykpicks.android.api.endpoints.UpdateMissingFormatsPayload
 import com.flykpicks.android.api.endpoints.UpdateInventoryItemPayload
 import com.flykpicks.android.api.endpoints.UpdateOwnedSeasonsPayload
 import com.flykpicks.android.model.InventoryTitleDTO
 import com.flykpicks.android.model.LibraryItemImpl
 import com.flykpicks.android.model.LibraryTitleChange
+import com.flykpicks.android.model.PreviouslyOwnedTitle
+import com.flykpicks.android.model.toPreviouslyOwned
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.model.toLibraryItems
 import com.flykpicks.android.model.toTitleChange
 import com.flykpicks.android.util.GenreTranslator
@@ -47,14 +52,49 @@ sealed class LibraryAddError(detail: String) : Exception(detail), UserFacingErro
     }
 }
 
-/** Why a copy's change (EP-041) was refused, in the app's words. */
+/** Why a copy's change (EP-040, EP-041, EP-041b, EP-042) was refused, in the app's words. */
 sealed class LibraryUpdateError(detail: String) : Exception(detail), UserFacingError {
     /** `400 scanned_copy_locked`: a scanned copy's format is its barcode's (DEC-33). Same words as iOS. */
     data object ScannedCopyLocked : LibraryUpdateError("scanned_copy_locked") {
         override val userMessage
             get() = "This copy was added by scanning its barcode, so its format is the barcode’s and can’t be changed here."
     }
+
+    /**
+     * `409 copy_no_longer_owned` (LIB-14): another device removed the copy, which is read-only
+     * until restored. The store drops it from the library (iOS CLI-34's words).
+     */
+    data object CopyNoLongerOwned : LibraryUpdateError(COPY_NO_LONGER_OWNED) {
+        override val userMessage get() = "This copy was removed on another device."
+    }
+
+    /** EP-041b `400 all_formats_missing`: a copy with nothing left is removed, not flagged. */
+    data object AllFormatsMissing : LibraryUpdateError("all_formats_missing") {
+        override val userMessage get() = "Every disc can’t be missing. If nothing is left in the case, remove the copy instead."
+    }
+
+    /** EP-041b `400 format_not_in_case`: the case changed since the sheet opened. */
+    data object FormatNotInCase : LibraryUpdateError("format_not_in_case") {
+        override val userMessage get() = "This copy’s case has changed. Close this and open it again."
+    }
 }
+
+/** Why a restore (EP-040a) was refused. */
+sealed class LibraryRestoreError(detail: String) : Exception(detail), UserFacingError {
+    /** `409 copy_still_owned`: another device already restored the copy. */
+    data object AlreadyRestored : LibraryRestoreError("copy_still_owned") {
+        override val userMessage get() = "This copy is already back in your library."
+    }
+}
+
+/** One page of EP-040b, and whether there is another. */
+data class PreviouslyOwnedPage(val titles: List<PreviouslyOwnedTitle>, val page: Int, val hasMore: Boolean)
+
+private const val COPY_NO_LONGER_OWNED = "copy_no_longer_owned"
+
+/** A by-copy change's `409 copy_no_longer_owned` as [LibraryUpdateError.CopyNoLongerOwned]. */
+private fun copyGone(e: ApiError.Http): Throwable? =
+    if (e.status == 409 && e.serverCode == COPY_NO_LONGER_OWNED) LibraryUpdateError.CopyNoLongerOwned else null
 
 /**
  * The user's library, flattened to one item per unit. [fetchLibrary] reads all of it; a change
@@ -150,9 +190,51 @@ class LibraryService @Inject constructor(
             else -> null
         }
 
-    /** [inventoryItemId] is [LibraryItemImpl.id] (per unit), not the title id. */
-    suspend fun removeItem(inventoryItemId: String): LibraryTitleChange =
-        api.removeItem(RemoveMediaItemPayload(inventoryItemId)).toTitleChange(genres)
+    /**
+     * [inventoryItemId] is [LibraryItemImpl.id] (per unit), not the title id. The copy is kept as
+     * no longer owned (LIB-14), with [reason] when the owner gave one; null leaves it out. A copy
+     * already removed is [LibraryUpdateError.CopyNoLongerOwned].
+     */
+    suspend fun removeItem(inventoryItemId: String, reason: NoLongerOwnedReason? = null): LibraryTitleChange =
+        mapHttpErrors(::copyGone) {
+            api.removeItem(RemoveMediaItemPayload(inventoryItemId, reason?.raw)).toTitleChange(genres)
+        }
+
+    /**
+     * One page of the copies that left the library (EP-040b), [PAGE_SIZE] titles a page, 1-based.
+     * A page past the last is empty.
+     */
+    suspend fun fetchPreviouslyOwned(page: Int): PreviouslyOwnedPage {
+        val response = api.fetchPreviouslyOwned(page, PAGE_SIZE)
+        return PreviouslyOwnedPage(
+            titles = response.items.filter { it.copies.isNotEmpty() }.map { it.toPreviouslyOwned(genres) },
+            page = page,
+            hasMore = response.items.isNotEmpty() && response.hasMore,
+        )
+    }
+
+    /**
+     * Brings a removed copy back (EP-040a): the title it belongs to, with the copy among its owned
+     * ones. One another device restored first is [LibraryRestoreError.AlreadyRestored].
+     */
+    suspend fun restoreItem(inventoryItemId: String): LibraryTitleChange =
+        mapHttpErrors({ if (it.status == 409 && it.serverCode == "copy_still_owned") LibraryRestoreError.AlreadyRestored else null }) {
+            api.restoreItem(RestoreInventoryItemPayload(inventoryItemId)).toTitleChange(genres)
+        }
+
+    /**
+     * The discs gone from one copy's case (EP-041b), the whole set in tier order; empty clears it.
+     */
+    suspend fun updateMissingFormats(inventoryItemId: String, missing: List<MediaFormat>): LibraryTitleChange =
+        mapHttpErrors({ e ->
+            copyGone(e) ?: when {
+                e.status == 400 && e.serverCode == "all_formats_missing" -> LibraryUpdateError.AllFormatsMissing
+                e.status == 400 && e.serverCode == "format_not_in_case" -> LibraryUpdateError.FormatNotInCase
+                else -> null
+            }
+        }) {
+            api.updateMissing(UpdateMissingFormatsPayload(inventoryItemId, missing.map { it.raw })).toTitleChange(genres)
+        }
 
     /**
      * [formatRaw] is the format as sent: a scanned copy's is sent back as the server gave it,
@@ -167,7 +249,7 @@ class LibraryService @Inject constructor(
         formatRaw: String = format.raw,
         alsoIncludes: List<MediaFormat>? = null,
     ): LibraryTitleChange =
-        mapHttpErrors({ if (it.status == 400 && it.serverCode == SCANNED_COPY_LOCKED) LibraryUpdateError.ScannedCopyLocked else null }) {
+        mapHttpErrors({ if (it.status == 400 && it.serverCode == SCANNED_COPY_LOCKED) LibraryUpdateError.ScannedCopyLocked else copyGone(it) }) {
             api.updateItem(UpdateInventoryItemPayload(inventoryItemId, formatRaw, condition.raw, alsoIncludes?.map { it.raw }))
                 .toTitleChange(genres)
         }
@@ -184,8 +266,10 @@ class LibraryService @Inject constructor(
         require(ownedSeasons == null || ownedSeasons.isNotEmpty()) {
             "Empty ownedSeasons is rejected by the server; remove the item or select all seasons"
         }
-        return api.updateSeasons(UpdateOwnedSeasonsPayload(inventoryItemId, ownedSeasons, selectAllSeasons))
-            .toTitleChange(genres)
+        return mapHttpErrors(::copyGone) {
+            api.updateSeasons(UpdateOwnedSeasonsPayload(inventoryItemId, ownedSeasons, selectAllSeasons))
+                .toTitleChange(genres)
+        }
     }
 
     private fun List<InventoryTitleDTO>.flatten(): List<LibraryItemImpl> = flatMap { it.toLibraryItems(genres) }

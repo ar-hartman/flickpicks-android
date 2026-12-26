@@ -27,6 +27,8 @@ sealed class NavRoutes(val route: String) {
     data object TVSeasonDetail : NavRoutes("library/detail/{$ARG_TITLE_ID}/season/{$ARG_SEASON}") {
         fun build(titleId: String, seasonNumber: Int) = "library/detail/${titleId.encoded()}/season/$seasonNumber"
     }
+    /** The copies the user removed, kept as previously owned (LIB-14, CLI-63). */
+    data object PreviouslyOwned : NavRoutes("library/previously_owned")
 
     // Search tab
     data object Search : NavRoutes("search")

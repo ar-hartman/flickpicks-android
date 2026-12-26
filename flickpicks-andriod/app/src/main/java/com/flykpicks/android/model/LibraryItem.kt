@@ -3,6 +3,7 @@ package com.flykpicks.android.model
 import com.flykpicks.android.model.enums.ItemCondition
 import com.flykpicks.android.model.enums.MediaFormat
 import com.flykpicks.android.model.enums.MediaType
+import com.flykpicks.android.model.enums.NoLongerOwnedReason
 import com.flykpicks.android.util.GenreTranslator
 
 /**
@@ -51,7 +52,14 @@ data class LibraryItemImpl(
     val alsoIncludes: List<MediaFormat> = emptyList(),
     /** The release's edition; on a scanned copy it is the copy's (LIB-10). */
     val releaseEdition: EditionDTO? = null,
+    /**
+     * The discs the owner flagged gone from the case (LIB-14, DEC-34), in tier order: a subset of
+     * [format] and [alsoIncludes], never all of them. Shown as [missingLine].
+     */
+    val missingFormats: List<MediaFormat> = emptyList(),
 ) {
+    /** "DVD missing", or null when nothing is (CLI-34's words). */
+    val missingLine: String? get() = missingLine(missingFormats)
     /** Always true for movies, whose units carry no seasons. */
     fun ownsSeason(seasonNumber: Int): Boolean = ownedSeasons == null || seasonNumber in ownedSeasons
 
@@ -61,6 +69,21 @@ data class LibraryItemImpl(
     companion object {
         const val UNAPPRAISED_SOURCE = "DEFAULT"
     }
+}
+
+/**
+ * The discs gone from a case as one line, in the order given (the server's tier order), as iOS
+ * words it (CLI-34): "DVD missing", "DVD and Digital missing", "Blu-Ray, DVD and Digital
+ * missing". Null for none.
+ */
+fun missingLine(formats: List<MediaFormat>): String? {
+    val names = formats.map { it.displayName }
+    val joined = when (names.size) {
+        0 -> return null
+        1 -> names[0]
+        else -> names.dropLast(1).joinToString(", ") + " and " + names.last()
+    }
+    return "$joined missing"
 }
 
 /** `CopyAddedVia` for a copy added with a scanned barcode (LIB-10). */
@@ -98,6 +121,7 @@ fun InventoryTitleDTO.toLibraryItems(genres: GenreTranslator): List<LibraryItemI
                 formatRaw = copy.format,
                 alsoIncludes = copy.alsoIncludes.mapNotNull(MediaFormat::fromRaw),
                 releaseEdition = copy.releaseEdition,
+                missingFormats = copy.missingFormats.mapNotNull(MediaFormat::fromRaw).filter { it.isKnown },
             )
         }
     }
@@ -124,3 +148,34 @@ data class LibraryTitleChange(val titleId: String, val items: List<LibraryItemIm
 /** Flattens a mutation's answer into the change it made. */
 fun InventoryMutationResponse.toTitleChange(genres: GenreTranslator): LibraryTitleChange =
     LibraryTitleChange(mediaItemId, title?.toLibraryItems(genres).orEmpty())
+
+/**
+ * A copy that left the library (LIB-14, DEC-39), as EP-040b lists it: read-only but for restore.
+ * [item]'s [LibraryItemImpl.id] is what EP-040a takes.
+ */
+data class PreviouslyOwnedCopy(
+    val item: LibraryItemImpl,
+    /** When it was removed, ISO-8601. */
+    val noLongerOwnedAt: String?,
+    /** Null when the owner gave none, or gave one this build doesn't know. */
+    val reason: NoLongerOwnedReason?,
+)
+
+/** One title on the Previously Owned screen, with the copies of it that left the library. Never empty. */
+data class PreviouslyOwnedTitle(val titleId: String, val copies: List<PreviouslyOwnedCopy>) {
+    val title: String get() = copies.first().item.title
+    val year: Int get() = copies.first().item.year
+    val posterUrl: String? get() = copies.first().item.posterUrl
+}
+
+/** EP-040b's title, its copies in the server's order. */
+fun InventoryTitleDTO.toPreviouslyOwned(genres: GenreTranslator): PreviouslyOwnedTitle {
+    val units = copies.flatMap { it.units }
+    val items = toLibraryItems(genres)
+    return PreviouslyOwnedTitle(
+        titleId = mediaItemId,
+        copies = items.zip(units) { item, unit ->
+            PreviouslyOwnedCopy(item, unit.noLongerOwnedAt, NoLongerOwnedReason.fromRaw(unit.noLongerOwnedReason))
+        },
+    )
+}

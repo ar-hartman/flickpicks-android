@@ -14,17 +14,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,16 +47,22 @@ import com.flykpicks.android.ui.components.HeaderStats
 import com.flykpicks.android.ui.components.LibraryGenreRow
 import com.flykpicks.android.ui.components.LoadErrorNotice
 import com.flykpicks.android.ui.components.PreviewLibraryItems
+import com.flykpicks.android.ui.components.RemoveCopyDialog
+import com.flykpicks.android.ui.components.RemoveCopyText
 import com.flykpicks.android.ui.components.TopBand
 import com.flykpicks.android.ui.components.TopBandDefaults
 import com.flykpicks.android.ui.components.WordmarkHeader
 import com.flykpicks.android.ui.theme.FlykColors
 import com.flykpicks.android.ui.theme.FlykPicksTheme
+import com.flykpicks.android.ui.theme.FlykType
 import com.flykpicks.android.ui.theme.textileBackground
 
-/** Blueprint §10.7, iOS `LibraryView`. [onOpenTitle] takes the catalog title id. */
+/**
+ * Blueprint §10.7, iOS `LibraryView`. [onOpenTitle] takes the catalog title id;
+ * [onOpenPreviouslyOwned] opens the copies the user removed (CLI-63).
+ */
 @Composable
-fun LibraryScreen(viewModel: LibraryViewModel, onOpenTitle: (String) -> Unit) {
+fun LibraryScreen(viewModel: LibraryViewModel, onOpenTitle: (String) -> Unit, onOpenPreviouslyOwned: () -> Unit = {}) {
     val library by viewModel.library.collectAsStateWithLifecycle()
 
     // Every time the screen comes back into view, as iOS's `.task` does.
@@ -59,17 +75,16 @@ fun LibraryScreen(viewModel: LibraryViewModel, onOpenTitle: (String) -> Unit) {
         onRetry = { viewModel.load() },
         onOpenTitle = onOpenTitle,
         onRemove = viewModel::requestRemoval,
+        onOpenPreviouslyOwned = onOpenPreviouslyOwned,
     )
 
     viewModel.pendingRemoval?.let { item ->
-        AlertDialog(
-            onDismissRequest = viewModel::cancelRemoval,
-            title = { Text("Remove this item from your library?") },
-            text = { Text("${item.title} will be removed.") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.confirmRemoval() }) { Text("Remove", color = FlykColors.DangerRed) }
-            },
-            dismissButton = { TextButton(onClick = viewModel::cancelRemoval) { Text("Cancel") } },
+        val copies = library.items(item.titleId).ifEmpty { listOf(item) }
+        RemoveCopyDialog(
+            title = RemoveCopyText.title(copies.count { it.id != item.id }),
+            message = RemoveCopyText.rowMessage(item, copies),
+            onRemove = { reason -> viewModel.confirmRemoval(reason) },
+            onCancel = viewModel::cancelRemoval,
         )
     }
 
@@ -92,6 +107,7 @@ internal fun LibraryContent(
     onRetry: () -> Unit,
     onOpenTitle: (String) -> Unit,
     onRemove: (LibraryItemImpl) -> Unit,
+    onOpenPreviouslyOwned: () -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     val sections = remember(library.items, query) { librarySections(library.items, query) }
@@ -149,9 +165,42 @@ internal fun LibraryContent(
                         }
                     }
                 }
+                // After the rows, and with an empty library too: removed copies are kept (CLI-63).
+                if (library.items.isNotEmpty() || (library.hasLoaded && library.errorMessage == null)) {
+                    item(key = "previously-owned") { PreviouslyOwnedLink(onOpenPreviouslyOwned) }
+                }
             }
         }
         TopBand()
+    }
+}
+
+/** The way to the copies the user removed (iOS CLI-34's words and icon). */
+@Composable
+private fun PreviouslyOwnedLink(onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(FlykColors.GroupedCard.copy(alpha = 0.85f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.History, contentDescription = null, tint = FlykColors.Brass, modifier = Modifier.size(20.dp))
+        Text(
+            PreviouslyOwnedText.TITLE,
+            Modifier.weight(1f),
+            style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold),
+            color = FlykColors.Ink,
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = FlykColors.Ink.copy(alpha = 0.3f),
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

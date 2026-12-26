@@ -22,10 +22,8 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Subscriptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +46,8 @@ import com.flykpicks.android.model.enums.MediaType
 import com.flykpicks.android.ui.components.EditLibraryItemSheet
 import com.flykpicks.android.ui.components.GroupedCard
 import com.flykpicks.android.ui.components.GroupedDivider
+import com.flykpicks.android.ui.components.RemoveCopyDialog
+import com.flykpicks.android.ui.components.RemoveCopyText
 import com.flykpicks.android.ui.components.TopBandDefaults
 import com.flykpicks.android.ui.components.TopBandWithBack
 import com.flykpicks.android.ui.screens.search.caseText
@@ -94,19 +94,21 @@ fun TVSeasonDetailScreen(viewModel: LibraryItemDetailViewModel, seasonNumber: In
     LibraryCopySheets(viewModel)
 
     if (viewModel.pendingCopyRemoval != null) {
-        AlertDialog(
-            onDismissRequest = viewModel::cancelCopyRemoval,
-            title = { Text("Remove this copy?") },
-            text = { Text("This will remove the entire copy from your library since it only owns this season.") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.confirmCopyRemoval() }) { Text("Remove", color = FlykColors.DangerRed) }
-            },
-            dismissButton = { TextButton(onClick = viewModel::cancelCopyRemoval) { Text("Cancel") } },
+        // Giving up a copy's only season is removing the copy (EP-042 refuses an empty list), so
+        // it asks why, as every removal does (CLI-34 (5)).
+        RemoveCopyDialog(
+            title = "Remove this copy?",
+            message = RemoveCopyText.message(LAST_SEASON_REMOVAL),
+            onRemove = { reason -> viewModel.confirmCopyRemoval(reason) },
+            onCancel = viewModel::cancelCopyRemoval,
         )
     }
 
     viewModel.updateError?.let { message -> SeasonUpdateErrorDialog(message, viewModel::dismissUpdateError) }
 }
+
+/** What the last-season removal said before CLI-63, and still says first. */
+private const val LAST_SEASON_REMOVAL = "This will remove the entire copy from your library since it only owns this season."
 
 /** [season] is null until the series' seasons have loaded (and if they couldn't be). */
 @Composable
@@ -244,6 +246,7 @@ private fun SeasonCopyRow(copy: LibraryItemImpl, note: String?, actions: @Compos
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             // The case's formats together, e.g. "4K UHD + Blu-Ray" (DEC-34).
             Text(copy.caseText, style = FlykType.Subheadline.copy(fontWeight = FontWeight.SemiBold), color = FlykColors.Ink)
+            copy.missingLine?.let { MissingLine(it) }
             Text(copy.condition.shownAlone, style = FlykType.Caption, color = FlykColors.Ink.copy(alpha = 0.5f))
             if (note != null) {
                 Text(note, style = FlykType.Caption.copy(fontWeight = FontWeight.Medium), color = FlykColors.Brass.copy(alpha = 0.8f))
